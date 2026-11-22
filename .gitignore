@@ -4,3 +4,14 @@ bin/
 .vs/
 .*.swp
 MTTEST.LOG
+
+debian/.debhelper/
+debian/libomf-dev/
+debian/libomf1/
+debian/omf-tools/
+debian/tmp/
+debian/debhelper-build-stamp
+debian/files
+debian/libomf-dev.substvars
+debian/libomf1.substvars
+debian/omf-tools.substvars

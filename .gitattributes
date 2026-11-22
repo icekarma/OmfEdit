@@ -1,1 +1,5 @@
-* text=auto eol=crlf
+*            text=auto eol=crlf
+Makefile     text=auto eol=lf
+libomf.pc.in text=auto eol=lf
+debian/*     text=auto eol=lf
+man/*        text=auto eol=lf
