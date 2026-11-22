@@ -1,0 +1,8 @@
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
+
+Name: libomf
+Description: Relocatable Object Module Format (OMF) library
+Version: @VERSION@
+Libs: -L${libdir} -lomf
+Cflags: -I${includedir}

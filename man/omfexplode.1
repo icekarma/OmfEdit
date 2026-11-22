@@ -1,0 +1,33 @@
+.TH OMFEXPLODE 1 "November 2026" "libomf 1.0.0" "User Commands"
+.SH NAME
+omfexplode \- unpack a 16-bit OMF library into individual object files
+.SH SYNOPSIS
+.B omfexplode
+.I input.lib
+[\fIoutput_dir\fR]
+[\fB\-\-preserve\-case\fR]
+[\fB\-\-list\-only\fR]
+.SH DESCRIPTION
+.B omfexplode
+extracts all object modules from a 16-bit Intel OMF library (\fB.LIB\fR)
+archive into standalone \fB.OBJ\fR files.
+.SH ARGUMENTS
+.TP
+.I output_dir
+Directory to write extracted \fB.obj\fR files (defaults to the current
+working directory).
+.SH OPTIONS
+.TP
+.B \-\-preserve\-case
+Keep original upper/lower case from \fBTHEADR\fR records instead of
+lowercasing filenames.
+.TP
+.B \-\-list\-only
+List modules contained in the \fB.lib\fR archive without writing \fB.obj\fR
+files.
+.SH SEE ALSO
+.BR omfcatalog (1),
+.BR omfdump (1),
+.BR omfedit (1)
+.SH AUTHOR
+Ice Karma <icekarma@zive.ca>

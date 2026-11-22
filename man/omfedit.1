@@ -1,0 +1,24 @@
+.TH OMFEDIT 1 "November 2026" "libomf 1.0.0" "User Commands"
+.SH NAME
+omfedit \- rename symbols in 16-bit OMF object and library files
+.SH SYNOPSIS
+.B omfedit
+[\fIoptions\fR]
+.I file
+\&...
+.SH DESCRIPTION
+.B omfedit
+modifies symbol names in 16-bit Intel Relocatable Object Module Format
+(\fB.OBJ\fR) and library (\fB.LIB\fR) files, updating record lengths and
+checksums as required.
+.SH OPTIONS
+.TP
+.BR \-\-demangle [=\fIstyle\fR]
+Display demangled C++ symbol names (\fBmsc\fR, \fBbc\fR, or \fBow\fR)
+when reporting changes.
+.SH SEE ALSO
+.BR omfcatalog (1),
+.BR omfdump (1),
+.BR omfexplode (1)
+.SH AUTHOR
+Ice Karma <icekarma@zive.ca>

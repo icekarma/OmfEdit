@@ -1,0 +1,45 @@
+Source: libomf
+Section: libs
+Priority: optional
+Maintainer: Ice Karma <icekarma@zive.ca>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+
+Package: libomf1
+Architecture: any
+Multi-Arch: same
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Relocatable Object Module Format (OMF) library
+ libomf is a C++20 library for parsing, inspecting, and modifying 16-bit
+ Intel Relocatable Object Module Format (.OBJ) and library (.LIB) files,
+ including multi-compiler symbol demangling for Microsoft C/C++, Borland C++,
+ and OpenWatcom.
+ .
+ This package contains the runtime shared library.
+
+Package: libomf-dev
+Section: libdevel
+Architecture: any
+Multi-Arch: same
+Depends: libomf1 (= ${binary:Version}), ${misc:Depends}
+Description: Relocatable Object Module Format (OMF) library - development files
+ libomf is a C++20 library for parsing, inspecting, and modifying 16-bit
+ Intel Relocatable Object Module Format (.OBJ) and library (.LIB) files,
+ including multi-compiler symbol demangling for Microsoft C/C++, Borland C++,
+ and OpenWatcom.
+ .
+ This package contains the C++ header files, static archive, pkg-config
+ metadata, and development symlinks needed to build against libomf.
+
+Package: omf-tools
+Section: devel
+Architecture: any
+Multi-Arch: foreign
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Command-line utilities for OMF object files
+ Included utilities:
+  - omfcatalog: Catalog all the symbols in one or more .LIB or .OBJ files,
+    including where they're defined and where they're referenced.
+  - omfdump: Verbosely print the contents of .LIB or .OBJ files.
+  - omfedit: Rename symbols in .LIB or .OBJ files.
+  - omfexplode: Unpack a .LIB file into a directory of .OBJ files.

@@ -1,0 +1,32 @@
+.TH OMFCATALOG 1 "November 2026" "libomf 1.0.0" "User Commands"
+.SH NAME
+omfcatalog \- catalog symbols defined and referenced in 16-bit OMF files
+.SH SYNOPSIS
+.B omfcatalog
+[\fIoptions\fR]
+.IR file \ ...
+.SH DESCRIPTION
+.B omfcatalog
+scans one or more 16-bit Intel Relocatable Object Module Format (\fB.OBJ\fR)
+or library (\fB.LIB\fR) files and prints a cross-referenced catalog of all
+symbols, showing where each symbol is defined and where it is referenced.
+.SH OPTIONS
+.TP
+.BR \-\-demangle [=\fBmsc\fR|\fBbc\fR|\fBow\fR]
+Demangle C++ symbol names.
+Optional argument selects Microsoft C/C++ (\fBmsc\fR), Borland C++ (\fBbc\fR),
+or OpenWatcom (\fBow\fR); defaults to auto-detection when the flag is given.
+.TP
+.B \-\-exclude\-locals
+Exclude module-local symbols (\fBLPUBDEF\fR, \fBLEXTDEF\fR, \fBLCOMDEF\fR,
+and local \fBCOMDAT\fR).
+.TP
+.B \-\-show\-unreferenced\-externs
+Include \fBEXTDEF\fR, \fBLEXTDEF\fR, and \fBCEXTDEF\fR symbols that are not
+referenced by any \fBFIXUPP\fR record.
+.SH SEE ALSO
+.BR omfdump (1),
+.BR omfedit (1),
+.BR omfexplode (1)
+.SH AUTHOR
+Ice Karma <icekarma@zive.ca>

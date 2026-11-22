@@ -1,0 +1,4 @@
+usr/include/omf/
+usr/lib/*/libomf.so
+usr/lib/*/libomf.a
+usr/lib/*/pkgconfig/libomf.pc

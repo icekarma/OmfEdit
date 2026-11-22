@@ -1,0 +1,33 @@
+.TH OMFDUMP 1 "November 2026" "libomf 1.0.0" "User Commands"
+.SH NAME
+omfdump \- verbosely print the contents of 16-bit OMF files
+.SH SYNOPSIS
+.B omfdump
+.IR file \ ...
+[\fIoptions\fR]
+.SH DESCRIPTION
+.B omfdump
+parses and displays the internal records, segments, symbols, and fixups of
+one or more 16-bit Intel Relocatable Object Module Format (\fB.OBJ\fR) or
+library (\fB.LIB\fR) files.
+.SH OPTIONS
+.TP
+.BR \-\-demangle [=\fBmsc\fR|\fBbc\fR|\fBow\fR]
+Demangle C++ symbol names.
+Optional argument selects Microsoft C/C++ (\fBmsc\fR), Borland C++ (\fBbc\fR),
+or OpenWatcom (\fBow\fR); defaults to auto-detection when the flag is given.
+.TP
+.B \-\-raw
+Hex-dump the raw interior payload bytes of every record.
+.TP
+.B \-\-expand\-lidata
+Expand repeating \fBLIDATA\fR blocks and hex-dump the expanded bytes.
+.TP
+.B \-\-summary
+Print only the 1-line header summary for each record.
+.SH SEE ALSO
+.BR omfcatalog (1),
+.BR omfedit (1),
+.BR omfexplode (1)
+.SH AUTHOR
+Ice Karma <icekarma@zive.ca>
