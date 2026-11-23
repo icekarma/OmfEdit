@@ -14,7 +14,7 @@ namespace {
     void PrintUsage( char const* const progName ) {
         std::cerr << std::format(
             "Usage:\n"
-            "  {} [options] <input.obj> <output.obj> [old_symbol new_symbol]\n\n"
+            "  {} [options] <input.obj> <output.obj> old_symbol new_symbol\n\n"
             "Options:\n"
             "  --demangle[=msc|bc|ow]  Demangle C++ symbol names in status output (default: auto-detect when flag is given)\n",
             progName
@@ -24,7 +24,7 @@ namespace {
 } // anonymous namespace
 
 int main( int argc, char* argv[] ) {
-    if ( argc < 3 ) {
+    if ( argc < 5 ) {
         PrintUsage( argv[0] );
         return 1;
     }
@@ -57,7 +57,7 @@ int main( int argc, char* argv[] ) {
         }
     }
 
-    if ( ( positional.size( ) != 2u ) && ( positional.size( ) != 4u ) ) {
+    if ( positional.size( ) != 4u ) {
         PrintUsage( argv[0] );
         return 1;
     }
@@ -76,19 +76,14 @@ int main( int argc, char* argv[] ) {
             );
         };
 
-        Omf::OmfFile objFile { Omf::OmfFile::LoadFromFile( positional[0], loadOpts ) };
-
-        if ( positional.size( ) == 4u ) {
-            std::string_view const oldSym { positional[2] };
-            std::string_view const newSym { positional[3] };
-            std::size_t const      count  { objFile.RenameSymbol( oldSym, newSym ) };
-            std::cout << std::format(
-                "Renamed {} occurrence(s) of '{}' -> '{}'.\n",
-                count,
-                Omf::DemangleSymbol( oldSym, demangleStyle ),
-                Omf::DemangleSymbol( newSym, demangleStyle )
-            );
-        }
+        Omf::OmfFile       objFile { Omf::OmfFile::LoadFromFile( positional[0], loadOpts ) };
+        std::size_t  const count   { objFile.RenameSymbol( positional[2], positional[3] ) };
+        std::cout << std::format(
+            "Renamed {} occurrence(s) of '{}' -> '{}'.\n",
+            count,
+            Omf::DemangleSymbol( positional[2], demangleStyle ),
+            Omf::DemangleSymbol( positional[3], demangleStyle )
+        );
 
         objFile.SaveToFile( positional[1] );
         std::cout << std::format(
