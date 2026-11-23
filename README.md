@@ -1,6 +1,6 @@
 # libomf: Modern C++20 16-Bit OMF (`.obj` / `.lib`) Manipulation Library
 
-`libomf` is a modern C++20 library (`OmfFile.h`, `OmfFile.cpp`) and command-line toolset (`omfcatalog`, `omfdump`, `omfedit`, `omfexplode`) for parsing, inspecting, modifying in memory, and generating 16-bit (and 32-bit extended) Relocatable Object Module Format (OMF-86 / TIS v1.1) `.obj` and `.lib` files.
+`libomf` is a modern C++20 library (`OmfFile.h`, `OmfFile.cpp`, `OmfDemangle.h`, `OmfDemangle.cpp`) and command-line toolset (`omfcatalog`, `omfdump`, `omfexplode`, `omfrename`) for parsing, inspecting, modifying in memory, and generating 16-bit (and 32-bit extended) Relocatable Object Module Format (OMF-86 / TIS v1.1) `.obj` and `.lib` files.
 
 Unlike existing object file utilities that only support disassembling 16-bit OMF files, `libomf` provides a complete, mutable in-memory object model capable of **transparent byte-for-byte round-tripping** as well as structural edits such as symbol renaming across public, external, communal, and `COMDAT` records.
 
@@ -12,7 +12,7 @@ Unlike existing object file utilities that only support disassembling 16-bit OMF
 - **Complete OMF Record Coverage (34 Derived Classes):** Every known OMF record format has a dedicated class derived from `OmfRecord`, with `OmfUnknownRecord` serving as a fallback for custom or unrecognized record opcodes.
 - **Context-Aware Symbol Renaming:** `OmfFile::RenameSymbol( )` and `OmfModule::RenameSymbol( )` rename symbols across `PUBDEF`, `LPUBDEF`, `EXTDEF`, `LEXTDEF`, `COMDEF`, `LCOMDEF`, `LOCSYM`, `DEBSYM`, `ALIAS`, and `LIBDIC`. For function-level linking (`COMDAT`, `CEXTDEF`, `LINSYM`, `NBKPAT`), which reference symbol names indirectly via 1-based indices into `LNAMES`/`LLNAMES`, `OmfModule::RenameSymbol( )` cross-references all indices in the module so `COMDAT` symbols are renamed in `LNAMES` without accidentally renaming segments (`SEGDEF`), classes, overlays, or groups (`GRPDEF`).
 - **Configurable Checksum Validation & Repair:** Supports ignoring bad checksums on load (default, matching DOS linkers), firing a warning callback (`ChecksumValidation::WarnCallback`), or throwing `OmfChecksumException` (`ChecksumValidation::ThrowException`). On save, callers can preserve original checksum conventions (`ChecksumPolicy::PreserveOriginal`), compute checksums for modified records (`ChecksumPolicy::AlwaysCompute`), repair all checksums across the file (`ChecksumPolicy::RepairAll`), or emit zero checksums (`ChecksumPolicy::AlwaysZero`).
-- **Complete Command-Line Toolset:** Includes utilities for cross-referencing public/external symbols across libraries and object files (`omfcatalog`), dumping OMF record structures (`omfdump`), renaming symbols or testing round-trip serialization (`omfedit`), and extracting `.obj` modules from MS-DOS `.lib` archives (`omfexplode`).
+- **Complete Command-Line Toolset:** Includes utilities for cross-referencing public/external symbols across libraries and object files (`omfcatalog`), dumping OMF record structures (`omfdump`), renaming symbols (`omfrename`), and extracting `.obj` modules from MS-DOS `.lib` archives (`omfexplode`).
 
 ---
 
@@ -23,8 +23,8 @@ Unlike existing object file utilities that only support disassembling 16-bit OMF
 - **`OmfFile.cpp`:** Complete implementation of `OmfBinaryReader`, `OmfBinaryWriter`, record parsers/serializers, `OmfModule`, and `OmfFile`.
 - **`OmfCatalog.cpp`:** Command-line utility (`bin/omfcatalog`) to catalog and cross-reference defined and unresolved external symbols across `.lib` and `.obj` files.
 - **`OmfDump.cpp`:** Command-line utility (`bin/omfdump`) to inspect and dump OMF records.
-- **`OmfEdit.cpp`:** Command-line utility (`bin/omfedit`) for round-trip testing and renaming symbols in `.obj` and `.lib` files.
 - **`OmfExplode.cpp`:** Command-line utility (`bin/omfexplode`) to list or extract all `.obj` modules from an MS-DOS `.lib` static library.
+- **`OmfRename.cpp`:** Command-line utility (`bin/omfrename`) for renaming symbols in `.obj` and `.lib` files.
 - **`Makefile`:** GNU Make build system generating intermediate objects in `obj/`, static and shared libraries in `lib/` (`lib/libomf.a`, `lib/libomf.so`), and executables in `bin/`.
 
 ### Building with GNU Make
@@ -65,13 +65,10 @@ Key behaviors of `omfcatalog`:
 - **Self-Reference Filtering:** Automatically filters out a symbol's defining module from its `Referenced By` list (for example, when Microsoft C/C++ `/Gy` emits both a `COMDAT` definition and a `CEXTDEF` reference in the same module).
 - **Local Symbol Support:** Includes module-local symbols (`LPUBDEF`, `LEXTDEF`, `LCOMDEF`, and local `COMDAT`s) by default; pass `--exclude-locals` to omit them.
 
-### 2. `omfedit` — Rename Symbols or Round-Trip Test `.obj` Files
+### 2. `omfrename` — Rename Symbols in `.obj` Files
 ~~~sh
-# Round-trip an .obj file with no changes (verifies byte-for-byte identity)
-./bin/omfedit input.obj output.obj
-
 # Rename a symbol across all public, external, communal, and COMDAT records
-./bin/omfedit input.obj output.obj _old_symbol _new_symbol
+./bin/omfrename input.obj output.obj _old_symbol _new_symbol
 ~~~
 
 ### 3. `omfexplode` — Extract `.obj` Modules from a `.lib` Archive

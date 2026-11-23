@@ -59,10 +59,10 @@ LIB_OBJS    = $(BUILD_OBJDIR)/OmfFile.o $(BUILD_OBJDIR)/OmfDemangle.o
 
 HEADERS     = OmfFile.h OmfDemangle.h
 
-MAN1_PAGES  = man/omfcatalog.1 man/omfdump.1 man/omfedit.1 man/omfexplode.1
+MAN1_PAGES  = man/omfcatalog.1 man/omfdump.1 man/omfexplode.1 man/omfrename.1
 
-BIN_TARGETS = $(BUILD_BINDIR)/omfcatalog $(BUILD_BINDIR)/omfdump $(BUILD_BINDIR)/omfedit $(BUILD_BINDIR)/omfexplode
-ALL_OBJS    = $(LIB_OBJS) $(BUILD_OBJDIR)/OmfCatalog.o $(BUILD_OBJDIR)/OmfDump.o $(BUILD_OBJDIR)/OmfEdit.o $(BUILD_OBJDIR)/OmfExplode.o
+BIN_TARGETS = $(BUILD_BINDIR)/omfcatalog $(BUILD_BINDIR)/omfdump $(BUILD_BINDIR)/omfexplode $(BUILD_BINDIR)/omfrename
+ALL_OBJS    = $(LIB_OBJS) $(BUILD_OBJDIR)/OmfCatalog.o $(BUILD_OBJDIR)/OmfDump.o $(BUILD_OBJDIR)/OmfExplode.o $(BUILD_OBJDIR)/OmfRename.o
 DEPS        = $(ALL_OBJS:.o=.d)
 
 # --- 5. Build Rules ---
@@ -92,10 +92,10 @@ $(BUILD_BINDIR)/omfcatalog: $(BUILD_OBJDIR)/OmfCatalog.o $(LIB_SHARED) | $(BUILD
 $(BUILD_BINDIR)/omfdump: $(BUILD_OBJDIR)/OmfDump.o $(LIB_SHARED) | $(BUILD_BINDIR)
 	$(CXX) $(LDFLAGS) -o $@ $< -L$(BUILD_LIBDIR) -lomf
 
-$(BUILD_BINDIR)/omfedit: $(BUILD_OBJDIR)/OmfEdit.o $(LIB_SHARED) | $(BUILD_BINDIR)
+$(BUILD_BINDIR)/omfexplode: $(BUILD_OBJDIR)/OmfExplode.o $(LIB_SHARED) | $(BUILD_BINDIR)
 	$(CXX) $(LDFLAGS) -o $@ $< -L$(BUILD_LIBDIR) -lomf
 
-$(BUILD_BINDIR)/omfexplode: $(BUILD_OBJDIR)/OmfExplode.o $(LIB_SHARED) | $(BUILD_BINDIR)
+$(BUILD_BINDIR)/omfrename: $(BUILD_OBJDIR)/OmfRename.o $(LIB_SHARED) | $(BUILD_BINDIR)
 	$(CXX) $(LDFLAGS) -o $@ $< -L$(BUILD_LIBDIR) -lomf
 
 $(BUILD_OBJDIR)/%.o: %.cpp | $(BUILD_OBJDIR)

@@ -41,5 +41,5 @@ Description: Command-line utilities for OMF object files
   - omfcatalog: Catalog all the symbols in one or more .LIB or .OBJ files,
     including where they're defined and where they're referenced.
   - omfdump: Verbosely print the contents of .LIB or .OBJ files.
-  - omfedit: Rename symbols in .LIB or .OBJ files.
+  - omfrename: Rename symbols in .LIB or .OBJ files.
   - omfexplode: Unpack a .LIB file into a directory of .OBJ files.
