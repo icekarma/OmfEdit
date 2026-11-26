@@ -182,8 +182,15 @@ int main( int argc, char* argv[] ) {
             std::string      const baseStem { SanitizeModuleStem( rawName, moduleIndex, preserveCase ) };
 
             // Disambiguate if multiple modules in the archive share the same stem
-            std::string       uniqueStem { baseStem               };
-            std::size_t const count      { ++usedStems[baseStem]  };
+            // (case-insensitively on Win32 so --preserve-case does not collide on NTFS/FAT)
+            std::string stemKey { baseStem };
+#if defined _WIN32
+            for ( char& ch : stemKey ) {
+                ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
+            }
+#endif
+            std::string       uniqueStem { baseStem             };
+            std::size_t const count      { ++usedStems[stemKey] };
             if ( count > 1 ) {
                 uniqueStem += std::format( "_{}", count );
             }
