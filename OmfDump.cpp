@@ -1105,7 +1105,7 @@ int main( int argc, char* argv[] ) {
     int  exitCode    { };
     bool skipNewLine { };
 
-    for ( std::size_t fileIdx { }, limit { inputPaths.size( ) }; fileIdx < limit; ++fileIdx ) {
+    for ( std::size_t fileIdx { }, fileLimit { inputPaths.size( ) }; fileIdx < fileLimit; ++fileIdx ) {
         std::filesystem::path const& inputPath { inputPaths[fileIdx] };
 
         if ( ( fileIdx > 0 ) && !skipNewLine ) {
@@ -1133,7 +1133,7 @@ int main( int argc, char* argv[] ) {
             std::size_t   fileOffset  { };
             std::size_t   moduleIndex { };
 
-            for ( std::size_t i { }, limit { records.size( ) }; i < limit; ++i ) {
+            for ( std::size_t i { }, recLimit { records.size( ) }; i < recLimit; ++i ) {
                 Omf::OmfRecord  const& rec          { *records[i]                  };
                 Omf::RecordType const  type         { rec.GetRecordType( )         };
                 std::size_t     const  payloadLen   { rec.GetRawPayload( ).size( ) };

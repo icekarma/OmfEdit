@@ -479,7 +479,6 @@ namespace Omf {
                     // Numbered namespace / local scope (?A0x...@ or ?<num>?)
                     if ( ( Peek( ) == '?' ) && ( Peek( 1 ) != '$' ) ) {
                         Get( );
-                        std::string localScope;
                         if ( Peek( ) == 'A' ) {
                             while ( !AtEnd( ) && ( Peek( ) != '@' ) ) {
                                 Get( );
@@ -2141,7 +2140,7 @@ namespace Omf {
             return DemangleResult { std::string { symbol }, DemangleStyle::None, false };
         }
 
-        DemangleStyle const targetStyle { ( options.style == DemangleStyle::Auto ) ? DetectManglingStyle( symbol ) : options.style }; 
+        DemangleStyle const targetStyle { ( options.style == DemangleStyle::Auto ) ? DetectManglingStyle( symbol ) : options.style };
 
         std::optional<std::string> parsed;
         switch ( targetStyle ) {
