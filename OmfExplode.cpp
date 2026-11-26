@@ -15,6 +15,39 @@
 
 namespace {
 
+#if defined _WIN32
+    constexpr bool IsWindowsReservedDeviceName( std::string_view const name ) noexcept {
+        if ( ( name.size( ) != 3 ) && ( name.size( ) != 4 ) ) {
+            return false;
+        }
+
+        char lower[4] { };
+        for ( std::size_t i { 0 }; i < name.size( ); ++i ) {
+            char const c { name[i] };
+            lower[i] = ( ( c >= 'A' ) && ( c <= 'Z' ) )
+                ? static_cast<char>( c + ( 'a' - 'A' ) )
+                : c;
+        }
+
+        std::string_view const stem { lower, name.size( ) };
+
+        if ( stem.size( ) == 3 ) {
+            return ( stem == "con" )
+                || ( stem == "prn" )
+                || ( stem == "aux" )
+                || ( stem == "nul" );
+        }
+
+        bool const isPortPrefix { stem.starts_with( "com" ) || stem.starts_with( "lpt" ) };
+        bool const isPortDigit  { ( stem[3] >= '1' ) && ( stem[3] <= '9' ) };
+        return isPortPrefix && isPortDigit;
+    }
+#else
+    constexpr bool IsWindowsReservedDeviceName( std::string_view const ) noexcept {
+        return false;
+    }
+#endif
+
     // Extracts a clean, portable filename stem from a DOS/Windows/Unix THEADR module name
     // Examples:
     //   "C:\\PROJ\\SRC\\VIDEO\\VIDEO.C" -> "video"
@@ -39,11 +72,17 @@ namespace {
                 cleanStem.push_back( static_cast<char>( preserveCase ? ch : std::tolower( ch ) ) );
             } else if ( ( ch == ' ' ) || ( ch == '.' ) ) {
                 cleanStem.push_back( '_' );
+            } else {
+                // ignore other illegal characters
             }
         }
 
         if ( cleanStem.empty( ) ) {
             return std::format( "module_{:03}", fallbackIndex );
+        }
+
+        if ( IsWindowsReservedDeviceName( cleanStem ) ) {
+            return cleanStem + "_";
         }
 
         return cleanStem;
