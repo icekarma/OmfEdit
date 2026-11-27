@@ -4,6 +4,7 @@ bin/
 .vs/
 .*.swp
 MTTEST.LOG
+*.vcxproj.user
 
 debian/.debhelper/
 debian/libomf-dev/
