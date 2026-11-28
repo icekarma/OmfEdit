@@ -1,15 +1,15 @@
 #=============================================================================
-# Makefile - 16-Bit OMF Object/Library Manipulation Library & Tools (Unix)
+# Makefile - 16-Bit OMF object/library manipulation library & tools (Unix)
 #=============================================================================
 
-# --- User-Configurable Build Options ---
+# --- User-configurable build options ---
 CXX     ?= c++
 AR      ?= ar
 INSTALL ?= install
 BUILD   ?= RELEASE
 SAN     ?= 0
 
-# --- Installation Directories ---
+# --- Installation directories ---
 DESTDIR    ?=
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
@@ -17,17 +17,23 @@ LIBDIR     ?= $(PREFIX)/lib
 MANDIR     ?= $(PREFIX)/share/man
 INCLUDEDIR ?= $(PREFIX)/include
 
-# --- Local Build Directories ---
+# --- Local build directories ---
 BUILD_OBJDIR = obj
 BUILD_LIBDIR = lib
 BUILD_BINDIR = bin
 
-# --- 1. Base Compiler & Archiver Flags ---
+# --- Debian packaging variables ---
+DEB_SOURCE        = $(shell dpkg-parsechangelog -S Source)
+DEB_UPSTREAM_VER  = $(shell dpkg-parsechangelog -S Version | sed 's/^[0-9]*://; s/-[^-]*$$//')
+ORIG_TAR          = ../$(DEB_SOURCE)_$(DEB_UPSTREAM_VER).orig.tar.xz
+DEB_BUILD_FLAGS  ?= -F --no-sign
+
+# --- 1. Base compiler & archiver flags ---
 CXXFLAGS_BASE = -std=gnu++20 -Wall -Wextra -fPIC -MMD -MP
 LDFLAGS_BASE  =
 ARFLAGS       = rcs
 
-# --- 2. Map Build Configuration (RELEASE vs DEBUG) ---
+# --- 2. Map build configuration (RELEASE vs DEBUG) ---
 ifeq ($(BUILD),RELEASE)
 	CXXFLAGS_BUILD = -O2 -DNDEBUG
 	LDFLAGS_BUILD  =
@@ -38,7 +44,7 @@ else
 	$(error Invalid BUILD="$(BUILD)". Choose RELEASE or DEBUG)
 endif
 
-# --- 3. Optional Address/Undefined-Behavior Sanitizers (SAN=1) ---
+# --- 3. Optional address/undefined-behavior sanitizers (SAN=1) ---
 ifeq ($(SAN),1)
 	SAN_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer
 else
@@ -48,7 +54,7 @@ endif
 CXXFLAGS := $(CXXFLAGS_BASE) $(CXXFLAGS_BUILD) $(SAN_FLAGS) $(CXXFLAGS)
 LDFLAGS  := $(LDFLAGS_BASE) $(LDFLAGS_BUILD) $(SAN_FLAGS) $(LDFLAGS)
 
-# --- 4. Targets & Object Files ---
+# --- 4. Targets & object files ---
 SOVERSION   = 1
 VERSION     = 1.0.0
 
@@ -65,7 +71,7 @@ BIN_TARGETS = $(BUILD_BINDIR)/omfcatalog $(BUILD_BINDIR)/omfdump $(BUILD_BINDIR)
 ALL_OBJS    = $(LIB_OBJS) $(BUILD_OBJDIR)/OmfCatalog.o $(BUILD_OBJDIR)/OmfDump.o $(BUILD_OBJDIR)/OmfExplode.o $(BUILD_OBJDIR)/OmfRename.o
 DEPS        = $(ALL_OBJS:.o=.d)
 
-# --- 5. Build Rules ---
+# --- 5. Build rules ---
 all: info dirs $(LIB_TARGETS) $(BIN_TARGETS)
 
 info:
@@ -101,7 +107,7 @@ $(BUILD_BINDIR)/omfrename: $(BUILD_OBJDIR)/OmfRename.o $(LIB_SHARED) | $(BUILD_B
 $(BUILD_OBJDIR)/%.o: %.cpp | $(BUILD_OBJDIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
 
-# --- 6. Install & Clean Rules ---
+# --- 6. Install & clean rules ---
 install: all
 	$(INSTALL) -d $(DESTDIR)$(LIBDIR)/pkgconfig
 	$(INSTALL) -d $(DESTDIR)$(BINDIR)
@@ -128,6 +134,16 @@ clean:
 	@if [ -d $(BUILD_LIBDIR) ]; then rmdir --ignore-fail-on-non-empty $(BUILD_LIBDIR) 2>/dev/null || rmdir $(BUILD_LIBDIR) 2>/dev/null || true; fi
 	@if [ -d $(BUILD_BINDIR) ]; then rmdir --ignore-fail-on-non-empty $(BUILD_BINDIR) 2>/dev/null || rmdir $(BUILD_BINDIR) 2>/dev/null || true; fi
 
+# --- 7. Debian packaging rules ---
+
+orig: $(ORIG_TAR)
+$(ORIG_TAR):
+	git archive --format=tar --prefix=$(DEB_SOURCE)-$(DEB_UPSTREAM_VER)/ HEAD | xz -T0 > $@
+	@echo "Created $@"
+
+deb: orig
+	dpkg-buildpackage $(DEB_BUILD_FLAGS)
+
 -include $(DEPS)
 
-.PHONY: all info dirs install clean
+.PHONY: all info dirs install clean orig deb
