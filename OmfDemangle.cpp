@@ -1,6 +1,5 @@
 #include "OmfDemangle.h"
 
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 
@@ -18,13 +17,17 @@ namespace Omf {
 
         constexpr std::size_t kMaxRecursionDepth { 64u };
 
-        bool IsAsciiDigit( char const ch ) noexcept {
+        constexpr bool IsAsciiDigit( char const ch ) noexcept {
             return ( ch >= '0' ) && ( ch <= '9' );
         }
 
-        bool IsAsciiIdentChar( char const ch ) noexcept {
-            unsigned char const uc { static_cast<unsigned char>( ch ) };
-            return ( std::isalnum( uc ) != 0 ) || ( ch == '_' ) || ( ch == '$' );
+        constexpr bool IsAsciiAlpha( char const ch ) noexcept {
+            return ( ( ch >= 'A' ) && ( ch <= 'Z' ) ) ||
+                   ( ( ch >= 'a' ) && ( ch <= 'z' ) );
+        }
+
+        constexpr bool IsAsciiIdentChar( char const ch ) noexcept {
+            return IsAsciiAlpha( ch ) || IsAsciiDigit( ch ) || ( ch == '_' ) || ( ch == '$' );
         }
 
         bool IsAllDigits( std::string_view const sv ) noexcept {
@@ -43,7 +46,7 @@ namespace Omf {
             std::string out;
             out.reserve( sv.size( ) );
             for ( char const ch : sv ) {
-                out.push_back( static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) ) );
+                out.push_back( ( ( ch >= 'A' ) && ( ch <= 'Z' ) ) ? static_cast<char>( ch + ( 'a' - 'A' ) ) : ch );
             }
             return out;
         }
@@ -78,7 +81,7 @@ namespace Omf {
             if ( ( prefix.back( ) == ' ' ) || ( prefix.back( ) == '*' ) || ( prefix.back( ) == '&' ) ) {
                 return std::string { prefix } + std::string { suffix };
             }
-            return std::format( "{} {}", prefix, suffix );
+            return std::string { prefix } + " " + std::string { suffix };
         }
 
         //=====================================================================
@@ -98,7 +101,9 @@ namespace Omf {
                 /*empty*/
             }
 
-            bool AtEnd( ) const noexcept { return _pos >= _input.size( ); }
+            bool AtEnd( ) const noexcept {
+                return _pos >= _input.size( );
+            }
 
             char Peek( std::size_t const lookahead = 0 ) const noexcept {
                 return ( ( _pos + lookahead ) < _input.size( ) ) ? _input[_pos + lookahead] : '\0';

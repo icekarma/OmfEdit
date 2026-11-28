@@ -1,15 +1,15 @@
 #include "OmfFile.h"
-#include "OmfDemangle.h"
+#include "OmfCli.h"
 
+#include <cstddef>
 #include <cstdint>
 
 #include <algorithm>
 #include <filesystem>
 #include <format>
-#include <iomanip>
-#include <iostream>
 #include <map>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -97,12 +97,13 @@ namespace {
     }
 
     std::string FormatModuleDisplayName(
-        Omf::OmfModule const& module,
-        std::size_t const     moduleIndex,
-        std::string_view      fallbackFileName
+        Omf::OmfModule const&   module,
+        std::size_t const       moduleIndex,
+        std::string_view const  fallbackFileName,
+        OmfCli::CodePage const  codePage
     ) {
         if ( auto const rawName { module.GetModuleName( ) }; rawName && !rawName->empty( ) ) {
-            return std::string { *rawName };
+            return OmfCli::DecodeOmfString( *rawName, codePage );
         }
         if ( !fallbackFileName.empty( ) ) {
             return std::format( "{}#{}", fallbackFileName, moduleIndex );
@@ -160,9 +161,9 @@ namespace {
             }
             // 3. CEXTDEF (0xBC)
             else if ( auto const* cext { recordPtr->As<Omf::OmfCextdefRecord>( ) } ) {
-                for ( auto const& ext : cext->GetExternals( ) ) {
-                    std::string const resolvedName { module.ResolveName( ext.logicalNameIndex ).value_or( "" ) };
-                    bool const        isLocal      { localNameIndices.contains( ext.logicalNameIndex.value )   };
+                for ( auto const& comdatExt : cext->GetExternals( ) ) {
+                    std::string const resolvedName { module.ResolveName( comdatExt.logicalNameIndex ).value_or( "" ) };
+                    bool const        isLocal      { localNameIndices.contains( comdatExt.logicalNameIndex.value )   };
                     externalSlots.push_back( ExternalSlot { resolvedName, isLocal } );
                 }
             }
@@ -273,207 +274,244 @@ namespace {
         return result;
     }
 
-    void PrintUsage( char const* const progName ) {
-        std::cerr <<
+    void PrintUsage( std::string_view const progName ) {
+        OmfCli::WriteErr( std::format(
             "Usage:\n"
-            "  " << progName << " [options] <input.lib | input.obj> [...]\n\n"
+            "  {} [options] <input.lib | input.obj> [...]\n\n"
             "Options:\n"
             "  --demangle[=msc|bc|ow]       Demangle C++ symbol names (default: auto-detect when flag is given)\n"
+            "  --codepage=<cp>              OMF text code page for display (default: 437; e.g. 437, 850, 852, 858, 866, 1252, utf8)\n"
             "  --exclude-locals             Exclude module-local symbols (LPUBDEF, LEXTDEF, LCOMDEF, local COMDAT)\n"
-            "  --show-unreferenced-externs  Include EXTDEF/LEXTDEF/CEXTDEF symbols not referenced by any FIXUPP\n";
+            "  --show-unreferenced-externs  Include EXTDEF/LEXTDEF/CEXTDEF symbols not referenced by any FIXUPP\n",
+            progName
+        ) );
+    }
+
+    int RunMain( std::span<OmfCli::ArgChar const* const> const args ) {
+        std::string const progName { args.empty( ) ? std::string { "omfcatalog" } : OmfCli::ArgToUtf8( args[0] ) };
+        if ( args.size( ) < 2u ) {
+            PrintUsage( progName );
+            return 1;
+        }
+
+        bool                               excludeLocals           { };
+        bool                               showUnreferencedExterns { };
+        Omf::DemangleStyle                 demangleStyle           { Omf::DemangleStyle::None };
+        OmfCli::CodePage                   codePage                { };
+        std::vector<std::filesystem::path> inputFiles;
+
+        for ( std::size_t i { 1u }, argLimit { args.size( ) }; i < argLimit; ++i ) {
+            OmfCli::ArgView const rawArg { args[i] };
+            auto const            ascii  { OmfCli::TryToAscii( rawArg ) };
+            if ( !ascii.has_value( ) ) {
+                OmfCli::AppendExpandedPath( rawArg, inputFiles );
+                continue;
+            }
+
+            std::string_view const arg { *ascii };
+            if ( arg == "--" ) {
+                for ( std::size_t j { i + 1u }; j < argLimit; ++j ) {
+                    OmfCli::AppendExpandedPath( args[j], inputFiles );
+                }
+                break;
+            } else if ( auto const res { Omf::ParseDemangleOption( arg, demangleStyle ) }; res == Omf::DemangleArgResult::Parsed ) {
+                continue;
+            } else if ( res == Omf::DemangleArgResult::InvalidValue ) {
+                OmfCli::WriteErr( std::format( "Error: Invalid demangle style in '{}' (expected msc, bc, or ow)\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else if ( auto const cpRes { OmfCli::ParseCodePageOption( arg, codePage ) }; cpRes == OmfCli::CodePageArgResult::Parsed ) {
+                continue;
+            } else if ( cpRes == OmfCli::CodePageArgResult::InvalidValue ) {
+                OmfCli::WriteErr( std::format( "Error: Invalid or unsupported code page in '{}'\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else if ( arg == "--exclude-locals" ) {
+                excludeLocals = true;
+            } else if ( arg == "--show-unreferenced-externs" ) {
+                showUnreferencedExterns = true;
+            } else if ( OmfCli::IsHelpFlag( arg ) ) {
+                PrintUsage( progName );
+                return 0;
+            } else if ( arg.starts_with( '-' ) ) {
+                OmfCli::WriteErr( std::format( "Error: Unknown option '{}'\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else {
+                OmfCli::AppendExpandedPath( rawArg, inputFiles );
+            }
+        }
+
+        if ( inputFiles.empty( ) ) {
+            PrintUsage( progName );
+            return 1;
+        }
+
+        try {
+            std::map<std::string, SymbolEntry> catalog;
+            std::size_t                        totalModules { };
+
+            Omf::OmfLoadOptions loadOptions { };
+            loadOptions.checksumValidation = Omf::ChecksumValidation::WarnCallback;
+            loadOptions.onChecksumWarning  = []( Omf::OmfChecksumWarning const& w ) {
+                OmfCli::WriteErr( std::format(
+                    "Warning: Record #{} (type 0x{:02X}) at offset 0x{:X} has invalid checksum (expected 0x{:02X}, got 0x{:02X})\n",
+                    w.recordIndex,
+                    static_cast<unsigned>( w.recordType ),
+                    w.fileOffset,
+                    w.expectedChecksum,
+                    w.actualChecksum
+                ) );
+            };
+
+            for ( auto const& filePath : inputFiles ) {
+                Omf::OmfFile const omfFile { Omf::OmfFile::LoadFromFile( filePath, loadOptions ) };
+                auto const&        modules { omfFile.GetModules( ) };
+
+                std::string const fallbackName { OmfCli::PathToUtf8( filePath.filename( ) ) };
+                std::size_t       modIndex     { 1 };
+                for ( Omf::OmfModule const& module : modules ) {
+                    std::string const modName { FormatModuleDisplayName( module, modIndex, fallbackName, codePage ) };
+                    ScanModule( module, modName, excludeLocals, showUnreferencedExterns, catalog );
+                    ++modIndex;
+                    ++totalModules;
+                }
+            }
+
+            // Partition into Defined Symbols vs. Unresolved External Symbols,
+            // filtering out self-references from each symbol's referencedBy set.
+            struct DefinedRow {
+                std::string symbol;
+                std::string definedIn;
+                std::string referencedBy;
+            };
+
+            struct UnresolvedRow {
+                std::string symbol;
+                std::string referencedBy;
+            };
+
+            std::vector<DefinedRow>    definedRows;
+            std::vector<UnresolvedRow> unresolvedRows;
+
+            for ( auto& [name, entry] : catalog ) {
+                for ( auto const& def : entry.definitions ) {
+                    entry.referencedBy.erase( def.moduleName );
+                }
+
+                std::string const displayName { OmfCli::DecodeOmfString( Omf::DemangleSymbol( name, demangleStyle ), codePage ) };
+
+                if ( !entry.definitions.empty( ) ) {
+                    definedRows.push_back( DefinedRow { displayName, FormatDefinitions( entry.definitions ), FormatReferences( entry.referencedBy ) } );
+                } else if ( !entry.referencedBy.empty( ) ) {
+                    unresolvedRows.push_back( UnresolvedRow { displayName, FormatReferences( entry.referencedBy ) } );
+                }
+            }
+
+            if ( demangleStyle != Omf::DemangleStyle::None ) {
+                std::ranges::sort( definedRows,    { }, &DefinedRow::symbol    );
+                std::ranges::sort( unresolvedRows, { }, &UnresolvedRow::symbol );
+            }
+
+            OmfCli::WriteOut( std::format(
+                "Scanned {} module(s) across {} file(s); found {} defined symbol(s) and {} unresolved external(s).\n",
+                totalModules,
+                inputFiles.size( ),
+                definedRows.size( ),
+                unresolvedRows.size( )
+            ) );
+
+            // 1. Render Defined Symbols table
+            if ( !definedRows.empty( ) ) {
+                constexpr std::string_view kSymHeader { "Symbol"        };
+                constexpr std::string_view kDefHeader { "Defined In"    };
+                constexpr std::string_view kRefHeader { "Referenced By" };
+
+                std::size_t symWidth { kSymHeader.size( ) };
+                std::size_t defWidth { kDefHeader.size( ) };
+                std::size_t refWidth { kRefHeader.size( ) };
+
+                for ( auto const& row : definedRows ) {
+                    symWidth = std::max( symWidth, OmfCli::Utf8DisplayWidth( row.symbol       ) );
+                    defWidth = std::max( defWidth, OmfCli::Utf8DisplayWidth( row.definedIn    ) );
+                    refWidth = std::max( refWidth, OmfCli::Utf8DisplayWidth( row.referencedBy ) );
+                }
+
+                OmfCli::WriteOut( std::format(
+                    "\nDefined Symbols ({}):\n\n{}  {}  {}\n{}  {}  {}\n",
+                    definedRows.size( ),
+                    OmfCli::PadRightUtf8( kSymHeader, symWidth ),
+                    OmfCli::PadRightUtf8( kDefHeader, defWidth ),
+                    kRefHeader,
+                    std::string( symWidth, '-' ),
+                    std::string( defWidth, '-' ),
+                    std::string( refWidth, '-' )
+                ) );
+
+                for ( auto const& row : definedRows ) {
+                    OmfCli::WriteOut( std::format(
+                        "{}  {}  {}\n",
+                        OmfCli::PadRightUtf8( row.symbol,    symWidth ),
+                        OmfCli::PadRightUtf8( row.definedIn, defWidth ),
+                        row.referencedBy
+                    ) );
+                }
+            }
+
+            // 2. Render Unresolved External Symbols table
+            if ( !unresolvedRows.empty( ) ) {
+                constexpr std::string_view kSymHeader { "Symbol"        };
+                constexpr std::string_view kRefHeader { "Referenced By" };
+
+                std::size_t symWidth { kSymHeader.size( ) };
+                std::size_t refWidth { kRefHeader.size( ) };
+
+                for ( auto const& row : unresolvedRows ) {
+                    symWidth = std::max( symWidth, OmfCli::Utf8DisplayWidth( row.symbol       ) );
+                    refWidth = std::max( refWidth, OmfCli::Utf8DisplayWidth( row.referencedBy ) );
+                }
+
+                OmfCli::WriteOut( std::format(
+                    "\nUnresolved External Symbols ({}):\n\n{}  {}\n{}  {}\n",
+                    unresolvedRows.size( ),
+                    OmfCli::PadRightUtf8( kSymHeader, symWidth ),
+                    kRefHeader,
+                    std::string( symWidth, '-' ),
+                    std::string( refWidth, '-' )
+                ) );
+
+                for ( auto const& row : unresolvedRows ) {
+                    OmfCli::WriteOut( std::format(
+                        "{}  {}\n",
+                        OmfCli::PadRightUtf8( row.symbol, symWidth ),
+                        row.referencedBy
+                    ) );
+                }
+            }
+
+            return 0;
+        } catch ( Omf::OmfParseException const& ex ) {
+            OmfCli::WriteErr( std::format(
+                "OMF parse error at offset 0x{:X} (record 0x{:02X}): {}\n",
+                ex.GetFileOffset( ),
+                static_cast<unsigned>( ex.GetRecordType( ) ),
+                ex.what( )
+            ) );
+            return 2;
+        } catch ( std::exception const& ex ) {
+            OmfCli::WriteErr( std::format( "Error: {}\n", ex.what( ) ) );
+            return 3;
+        }
     }
 
 } // anonymous namespace
 
-int main( int argc, char* argv[] ) {
-    if ( argc < 2 ) {
-        PrintUsage( argv[0] );
-        return 1;
-    }
-
-    bool                               excludeLocals           { };
-    bool                               showUnreferencedExterns { };
-    Omf::DemangleStyle                 demangleStyle           { Omf::DemangleStyle::None };
-    std::vector<std::filesystem::path> inputFiles;
-
-    for ( int i { 1 }; i < argc; ++i ) {
-        std::string_view const arg { argv[i] };
-        if ( arg == "--" ) {
-            for ( int j { i + 1 }; j < argc; ++j ) {
-                inputFiles.emplace_back( argv[j] );
-            }
-            break;
-        } else if ( auto const res { Omf::ParseDemangleOption( arg, demangleStyle ) }; res == Omf::DemangleArgResult::Parsed ) {
-            continue;
-        } else if ( res == Omf::DemangleArgResult::InvalidValue ) {
-            std::cerr << std::format( "Error: Invalid demangle style in '{}' (expected msc, bc, or ow)\n\n", arg );
-            PrintUsage( argv[0] );
-            return 1;
-        } else if ( arg == "--exclude-locals" ) {
-            excludeLocals = true;
-        } else if ( arg == "--show-unreferenced-externs" ) {
-            showUnreferencedExterns = true;
-        } else if ( ( arg == "-h" ) || ( arg == "--help" ) || ( arg == "/h" ) || ( arg == "/?" ) ) {
-            PrintUsage( argv[0] );
-            return 0;
-        } else if ( arg.starts_with( '-' ) ) {
-            std::cerr << std::format( "Error: Unknown option '{}'\n\n", arg );
-            PrintUsage( argv[0] );
-            return 1;
-        } else {
-            inputFiles.emplace_back( arg );
-        }
-    }
-
-    if ( inputFiles.empty( ) ) {
-        PrintUsage( argv[0] );
-        return 1;
-    }
-
-    try {
-        std::map<std::string, SymbolEntry> catalog;
-        std::size_t                        totalModules { };
-
-        Omf::OmfLoadOptions loadOptions { };
-        loadOptions.checksumValidation = Omf::ChecksumValidation::WarnCallback;
-        loadOptions.onChecksumWarning  = []( Omf::OmfChecksumWarning const& w ) {
-            std::cerr << std::format(
-                "Warning: Record #{} (type 0x{:02X}) at offset 0x{:X} has invalid checksum (expected 0x{:02X}, got 0x{:02X})\n",
-                w.recordIndex,
-                static_cast<unsigned>( w.recordType ),
-                w.fileOffset,
-                w.expectedChecksum,
-                w.actualChecksum
-            );
-        };
-
-        for ( auto const& filePath : inputFiles ) {
-            Omf::OmfFile const omfFile { Omf::OmfFile::LoadFromFile( filePath, loadOptions ) };
-            auto const&        modules { omfFile.GetModules( ) };
-
-            std::size_t modIndex { 1 };
-            for ( Omf::OmfModule const& module : modules ) {
-                std::string const modName { FormatModuleDisplayName( module, modIndex, filePath.filename( ).string( ) ) };
-                ScanModule( module, modName, excludeLocals, showUnreferencedExterns, catalog );
-                ++modIndex;
-                ++totalModules;
-            }
-        }
-
-        // Partition into Defined Symbols vs. Unresolved External Symbols,
-        // filtering out self-references from each symbol's referencedBy set.
-        struct DefinedRow {
-            std::string symbol;
-            std::string definedIn;
-            std::string referencedBy;
-        };
-
-        struct UnresolvedRow {
-            std::string symbol;
-            std::string referencedBy;
-        };
-
-        std::vector<DefinedRow>    definedRows;
-        std::vector<UnresolvedRow> unresolvedRows;
-
-        for ( auto& [name, entry] : catalog ) {
-            for ( auto const& def : entry.definitions ) {
-                entry.referencedBy.erase( def.moduleName );
-            }
-
-            std::string const displayName { Omf::DemangleSymbol( name, demangleStyle ) };
-
-            if ( !entry.definitions.empty( ) ) {
-                definedRows.push_back( DefinedRow { displayName, FormatDefinitions( entry.definitions ), FormatReferences( entry.referencedBy ) } );
-            } else if ( !entry.referencedBy.empty( ) ) {
-                unresolvedRows.push_back( UnresolvedRow { displayName, FormatReferences( entry.referencedBy ) } );
-            }
-        }
-
-        if ( demangleStyle != Omf::DemangleStyle::None ) {
-            std::ranges::sort( definedRows,    { }, &DefinedRow::symbol    );
-            std::ranges::sort( unresolvedRows, { }, &UnresolvedRow::symbol );
-        }
-
-        std::cout << std::format(
-            "Scanned {} module(s) across {} file(s); found {} defined symbol(s) and {} unresolved external(s).\n",
-            totalModules,
-            inputFiles.size( ),
-            definedRows.size( ),
-            unresolvedRows.size( )
-        );
-
-        // 1. Render Defined Symbols table
-        if ( !definedRows.empty( ) ) {
-            constexpr std::string_view kSymHeader { "Symbol"        };
-            constexpr std::string_view kDefHeader { "Defined In"    };
-            constexpr std::string_view kRefHeader { "Referenced By" };
-
-            std::size_t symWidth { kSymHeader.size( ) };
-            std::size_t defWidth { kDefHeader.size( ) };
-            std::size_t refWidth { kRefHeader.size( ) };
-
-            for ( auto const& row : definedRows ) {
-                symWidth = std::max( symWidth, row.symbol.size( ) );
-                defWidth = std::max( defWidth, row.definedIn.size( ) );
-                refWidth = std::max( refWidth, row.referencedBy.size( ) );
-            }
-
-            std::cout << "\nDefined Symbols (" << definedRows.size( ) << "):\n\n"
-                      << std::left
-                      << std::setw( static_cast<int>( symWidth ) ) << kSymHeader << "  "
-                      << std::setw( static_cast<int>( defWidth ) ) << kDefHeader << "  "
-                      << kRefHeader << "\n"
-                      << std::string( symWidth, '-' ) << "  "
-                      << std::string( defWidth, '-' ) << "  "
-                      << std::string( refWidth, '-' ) << "\n";
-
-            for ( auto const& row : definedRows ) {
-                std::cout << std::left
-                          << std::setw( static_cast<int>( symWidth ) ) << row.symbol    << "  "
-                          << std::setw( static_cast<int>( defWidth ) ) << row.definedIn << "  "
-                          << row.referencedBy << "\n";
-            }
-        }
-
-        // 2. Render Unresolved External Symbols table
-        if ( !unresolvedRows.empty( ) ) {
-            constexpr std::string_view kSymHeader { "Symbol"        };
-            constexpr std::string_view kRefHeader { "Referenced By" };
-
-            std::size_t symWidth { kSymHeader.size( ) };
-            std::size_t refWidth { kRefHeader.size( ) };
-
-            for ( auto const& row : unresolvedRows ) {
-                symWidth = std::max( symWidth, row.symbol.size( ) );
-                refWidth = std::max( refWidth, row.referencedBy.size( ) );
-            }
-
-            std::cout << "\nUnresolved External Symbols (" << unresolvedRows.size( ) << "):\n\n"
-                      << std::left
-                      << std::setw( static_cast<int>( symWidth ) ) << kSymHeader << "  "
-                      << kRefHeader << "\n"
-                      << std::string( symWidth, '-' ) << "  "
-                      << std::string( refWidth, '-' ) << "\n";
-
-            for ( auto const& row : unresolvedRows ) {
-                std::cout << std::left
-                          << std::setw( static_cast<int>( symWidth ) ) << row.symbol << "  "
-                          << row.referencedBy << "\n";
-            }
-        }
-
-        return 0;
-    } catch ( Omf::OmfParseException const& ex ) {
-        std::cerr << std::format(
-            "OMF parse error at offset 0x{:X} (record 0x{:02X}): {}\n",
-            ex.GetFileOffset( ),
-            static_cast<unsigned>( ex.GetRecordType( ) ),
-            ex.what( )
-        );
-        return 2;
-    } catch ( std::exception const& ex ) {
-        std::cerr << "Error: " << ex.what( ) << "\n";
-        return 3;
-    }
+#if defined _WIN32
+int wmain( int argc, wchar_t* argv[] ) {
+    return RunMain( { argv, static_cast<std::size_t>( argc ) } );
 }
+#else
+int main( int argc, char* argv[] ) {
+    return RunMain( { argv, static_cast<std::size_t>( argc ) } );
+}
+#endif

@@ -8,15 +8,26 @@
 #include <exception>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <unordered_set>
+
+#if defined _WIN32
+    #if !defined WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #if !defined NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <Windows.h>
+#endif
 
 namespace Omf {
 
     namespace {
 
         //=====================================================================
-        // Internal Binary Reader for OMF-86 Primitives
+        // Internal binary reader for OMF-86 primitives
         //=====================================================================
 
         class OmfBinaryReader {
@@ -202,7 +213,7 @@ namespace Omf {
         };
 
         //=====================================================================
-        // Internal Binary Writer for OMF-86 Primitives
+        // Internal binary writer for OMF-86 primitives
         //=====================================================================
 
         class OmfBinaryWriter {
@@ -370,6 +381,32 @@ namespace Omf {
             }
         }
 
+        // Non-throwing UTF-8 path formatter safe for exception messages on Win32
+        // (avoids MSVC std::filesystem::path::string() throwing std::system_error on non-ACP paths).
+        std::string PathToDisplayString( std::filesystem::path const& filePath ) {
+#if defined _WIN32
+            std::wstring const& wide { filePath.native( ) };
+            if ( wide.empty( ) ) {
+                return { };
+            }
+            if ( wide.size( ) > static_cast<std::size_t>( std::numeric_limits<int>::max( ) ) ) {
+                return "<path too long>";
+            }
+            int const wideLen { static_cast<int>( wide.size( ) ) };
+            int const utf8Len { WideCharToMultiByte( CP_UTF8, 0, wide.data( ), wideLen, nullptr, 0, nullptr, nullptr ) };
+            if ( utf8Len <= 0 ) {
+                return "<unrepresentable path>";
+            }
+            std::string utf8( static_cast<std::size_t>( utf8Len ), '\0' );
+            if ( WideCharToMultiByte( CP_UTF8, 0, wide.data( ), wideLen, utf8.data( ), utf8Len, nullptr, nullptr ) <= 0 ) {
+                return "<unrepresentable path>";
+            }
+            return utf8;
+#else
+            return filePath.string( );
+#endif
+        }
+
     } // anonymous namespace
 
     //=========================================================================
@@ -385,7 +422,7 @@ namespace Omf {
     }
 
     //=========================================================================
-    // OmfRecord (Base Class)
+    // OmfRecord (base class)
     //=========================================================================
 
     OmfRecord::OmfRecord( RecordType const type ) noexcept:
@@ -2163,7 +2200,7 @@ namespace Omf {
     }
 
     //=========================================================================
-    // 24. Intel OMF-86 Legacy Records (0x6E..0x7E, 0x84..0x86)
+    // 24. Intel OMF-86 legacy records (0x6E..0x7E, 0x84..0x86)
     //=========================================================================
 
     OmfRheadrRecord::OmfRheadrRecord( ):
@@ -3089,9 +3126,13 @@ namespace Omf {
     void OmfModule::SaveToFile( std::filesystem::path const& filePath, OmfSaveOptions const& options ) const {
         std::ofstream file( filePath, std::ios::binary | std::ios::trunc );
         if ( !file ) {
-            throw OmfException( "Failed to open output .obj file: " + filePath.string( ) );
+            throw OmfException( "Failed to open output .obj file: " + PathToDisplayString( filePath ) );
         }
         SaveToStream( file, options );
+        file.flush( );
+        if ( !file ) {
+            throw OmfException( "Failed to write output .obj file: " + PathToDisplayString( filePath ) );
+        }
     }
 
     void OmfModule::SetTrailingLibraryPadding( std::vector<std::byte> const padding ) {
@@ -3195,7 +3236,7 @@ namespace Omf {
     }
 
     //=========================================================================
-    // OmfFile Implementation
+    // OmfFile implementation
     //=========================================================================
 
     std::unique_ptr<OmfRecord> OmfFile::_ParseSingleRecord(
@@ -3361,14 +3402,22 @@ namespace Omf {
     OmfFile OmfFile::LoadFromFile( std::filesystem::path const& filePath, OmfLoadOptions const& options ) {
         std::ifstream file( filePath, std::ios::binary | std::ios::ate );
         if ( !file ) {
-            throw OmfException( "Failed to open OMF file: " + filePath.string( ) );
+            throw OmfException( "Failed to open OMF file: " + PathToDisplayString( filePath ) );
         }
-        auto const fileSize { static_cast<std::size_t>( file.tellg( ) ) };
+        std::streampos const endPos { file.tellg( ) };
+        if ( endPos < std::streampos { 0 } ) {
+            throw OmfException( "Failed to determine size of OMF file: " + PathToDisplayString( filePath ) );
+        }
+        auto const fileSize64 { static_cast<std::uint64_t>( endPos ) };
+        if ( fileSize64 > static_cast<std::uint64_t>( std::numeric_limits<std::size_t>::max( ) ) ) {
+            throw OmfException( "OMF file is too large to load into memory: " + PathToDisplayString( filePath ) );
+        }
+        std::size_t const fileSize { static_cast<std::size_t>( fileSize64 ) };
         file.seekg( 0, std::ios::beg );
 
         std::vector<std::byte> buffer( fileSize );
         if ( ( fileSize > 0 ) && !file.read( reinterpret_cast<char*>( buffer.data( ) ), static_cast<std::streamsize>( fileSize ) ) ) {
-            throw OmfException( "Failed to read OMF file: " + filePath.string( ) );
+            throw OmfException( "Failed to read OMF file: " + PathToDisplayString( filePath ) );
         }
         return LoadFromMemory( buffer, options );
     }
@@ -3539,9 +3588,13 @@ namespace Omf {
     void OmfFile::SaveToFile( std::filesystem::path const& filePath, OmfSaveOptions const& options ) const {
         std::ofstream file( filePath, std::ios::binary | std::ios::trunc );
         if ( !file ) {
-            throw OmfException( "Failed to open output OMF file: " + filePath.string( ) );
+            throw OmfException( "Failed to open output OMF file: " + PathToDisplayString( filePath ) );
         }
         SaveToStream( file, options );
+        file.flush( );
+        if ( !file ) {
+            throw OmfException( "Failed to write output OMF file: " + PathToDisplayString( filePath ) );
+        }
     }
 
     void OmfFile::SetTrailingLibraryDictionary( std::vector<std::byte> const dictionaryBytes ) {

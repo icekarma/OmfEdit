@@ -1,14 +1,12 @@
 #include "OmfFile.h"
-#include "OmfDemangle.h"
+#include "OmfCli.h"
 
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 
 #include <algorithm>
 #include <filesystem>
 #include <format>
-#include <iostream>
 #include <optional>
 #include <span>
 #include <string>
@@ -23,6 +21,7 @@ namespace {
         bool               expandLidata   { false                    };
         bool               summaryOnly    { false                    };
         Omf::DemangleStyle demangleStyle  { Omf::DemangleStyle::None };
+        OmfCli::CodePage   codePage       {                          };
     };
 
     // Tracks 1-based OMF tables within the current module so indices in SEGDEF,
@@ -31,8 +30,12 @@ namespace {
 
     public:
 
-        explicit ModuleContext( Omf::DemangleStyle const demangleStyle = Omf::DemangleStyle::None ) noexcept:
-            _demangleStyle ( demangleStyle )
+        explicit ModuleContext(
+            Omf::DemangleStyle const demangleStyle = Omf::DemangleStyle::None,
+            OmfCli::CodePage const   codePage      = { }
+        ) noexcept:
+            _demangleStyle { demangleStyle },
+            _codePage      { codePage      }
         {
             /*empty*/
         }
@@ -56,8 +59,8 @@ namespace {
         }
 
         std::size_t AddSegment( Omf::NameIndex const segNameIdx, Omf::NameIndex const classNameIdx ) {
-            std::string label { ResolveNameRaw(   segNameIdx ) };
-            std::string cls   { ResolveNameRaw( classNameIdx ) };
+            std::string label { OmfCli::DecodeOmfString( ResolveNameRaw(   segNameIdx ), _codePage ) };
+            std::string cls   { OmfCli::DecodeOmfString( ResolveNameRaw( classNameIdx ), _codePage ) };
             if ( !cls.empty( ) ) {
                 label += " [class " + cls + "]";
             }
@@ -66,7 +69,7 @@ namespace {
         }
 
         std::size_t AddGroup( Omf::NameIndex const groupNameIdx ) {
-            _groups.push_back( ResolveNameRaw( groupNameIdx ) );
+            _groups.push_back( OmfCli::DecodeOmfString( ResolveNameRaw( groupNameIdx ), _codePage ) );
             return _groups.size( );
         }
 
@@ -111,18 +114,24 @@ namespace {
             if ( !idx.IsValid( ) ) {
                 return "0 (none)";
             }
-            return std::format( "#{} (\"{}\")", idx.value, ResolveNameRaw( idx ) );
+            if ( idx.value <= _lnames.size( ) ) {
+                return std::format( "#{} (\"{}\")", idx.value, OmfCli::DecodeOmfString( _lnames[idx.value - 1u], _codePage ) );
+            }
+            return std::format( "#{} (\"<out-of-range>\")", idx.value );
         }
 
         std::string FormatSymbolNameIndex( Omf::NameIndex const idx ) const {
             if ( !idx.IsValid( ) ) {
                 return "0 (none)";
             }
-            std::string const rawName { ResolveNameRaw( idx ) };
             if ( idx.value <= _lnames.size( ) ) {
-                return std::format( "#{} (\"{}\")", idx.value, Omf::DemangleSymbol( rawName, _demangleStyle ) );
+                return std::format(
+                    "#{} (\"{}\")",
+                    idx.value,
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( _lnames[idx.value - 1u], _demangleStyle ), _codePage )
+                );
             }
-            return std::format( "#{} (\"{}\")", idx.value, rawName );
+            return std::format( "#{} (\"<out-of-range>\")", idx.value );
         }
 
         std::string FormatSegmentIndex( Omf::SegmentIndex const idx ) const {
@@ -150,7 +159,11 @@ namespace {
                 return "0 (none)";
             }
             if ( idx.value <= _externals.size( ) ) {
-                return std::format( "#{} (\"{}\")", idx.value, Omf::DemangleSymbol( _externals[idx.value - 1u], _demangleStyle ) );
+                return std::format(
+                    "#{} (\"{}\")",
+                    idx.value,
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( _externals[idx.value - 1u], _demangleStyle ), _codePage )
+                );
             }
             return std::format( "#{} (<unresolved ext>)", idx.value );
         }
@@ -158,6 +171,7 @@ namespace {
     private:
 
         Omf::DemangleStyle                                   _demangleStyle;
+        OmfCli::CodePage                                     _codePage;
         std::vector<std::string>                             _lnames;
         std::vector<std::string>                             _segments;
         std::vector<std::string>                             _groups;
@@ -171,14 +185,49 @@ namespace {
     // Formatting helpers
     //=========================================================================
 
-    bool IsPrintable( std::span<std::byte const> const bytes ) {
+    constexpr bool IsTextComentClass( std::uint8_t const cls ) noexcept {
+        switch ( cls ) {
+            case 0x00: // Translator / Compiler Identification
+            case 0x01: // Intel Copyright Notice
+            case 0x81: // Library Specifier
+            case 0x9F: // Default Library Search Name
+            case 0xA3: // Library Module Name (LIBMOD)
+            case 0xA4: // Executable String (EXESTR)
+            case 0xE9: // Borland Dependency File
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    bool IsPrintable( std::span<std::byte const> const bytes, bool const allowHighBytes ) {
         for ( std::byte const b : bytes ) {
             unsigned char const c { std::to_integer<unsigned char>( b ) };
-            if ( ( ( c < 0x20u ) || ( c > 0x7Eu ) ) && ( c != '\t' ) && ( c != '\r' ) && ( c != '\n' ) ) {
+            bool const isAsciiPrint { ( c >= 0x20u ) && ( c <= 0x7Eu ) };
+            bool const isHighPrint  { allowHighBytes && ( c >= 0x80u ) && ( c <= 0xFEu ) };
+            if ( !isAsciiPrint && !isHighPrint && ( c != '\t' ) && ( c != '\r' ) && ( c != '\n' ) ) {
                 return false;
             }
         }
         return true;
+    }
+
+    // Collapses DOS CRLF (\r\n) and standalone CR (\r) to LF (\n) so Windows text-mode
+    // output does not double-emit \r\r\n when dumping DOS COMENT strings.
+    std::string NormalizeLineEndings( std::string_view const text ) {
+        std::string out;
+        out.reserve( text.size( ) );
+        for ( std::size_t i { }, limit { text.size( ) }; i < limit; ++i ) {
+            if ( text[i] == '\r' ) {
+                if ( ( ( i + 1u ) < limit ) && ( text[i + 1u] == '\n' ) ) {
+                    ++i;
+                }
+                out.push_back( '\n' );
+            } else {
+                out.push_back( text[i] );
+            }
+        }
+        return out;
     }
 
     std::string Hex8( std::uint8_t const val ) {
@@ -360,64 +409,70 @@ namespace {
     }
 
     void PrintFixupTargetSpec( Omf::FixupTargetSpec const& spec, bool const is32Bit, ModuleContext const& ctx, std::string_view const indent ) {
-        std::cout << indent << "Frame  : ";
+        OmfCli::WriteOut( std::format( "{}Frame  : ", indent ) );
         if ( spec.frameUsesThread ) {
             std::uint8_t const tNum { static_cast<std::uint8_t>( spec.frameMethodOrThread & 0x03u ) };
             if ( auto const trd { ctx.GetFrameThread( tNum ) }; trd ) {
-                std::cout << std::format( "Thread #{} -> [{}]\n", static_cast<unsigned>( tNum ), FormatFrameMethod( trd->method, trd->index, ctx ) );
+                OmfCli::WriteOut( std::format( "Thread #{} -> [{}]\n", static_cast<unsigned>( tNum ), FormatFrameMethod( trd->method, trd->index, ctx ) ) );
             } else {
-                std::cout << std::format( "Thread #{} -> [<unset frame thread>]\n", static_cast<unsigned>( tNum ) );
+                OmfCli::WriteOut( std::format( "Thread #{} -> [<unset frame thread>]\n", static_cast<unsigned>( tNum ) ) );
             }
         } else {
-            std::cout << std::format( "{}\n", FormatFrameMethod( spec.frameMethodOrThread, spec.frameDatum.value_or( 0 ), ctx ) );
+            OmfCli::WriteOut( std::format( "{}\n", FormatFrameMethod( spec.frameMethodOrThread, spec.frameDatum.value_or( 0 ), ctx ) ) );
         }
 
-        std::cout << indent << "Target : ";
+        OmfCli::WriteOut( std::format( "{}Target : ", indent ) );
         if ( spec.targetUsesThread ) {
             std::uint8_t const tNum { static_cast<std::uint8_t>( spec.targetMethodOrThread & 0x03u ) };
             if ( auto const trd { ctx.GetTargetThread( tNum ) }; trd ) {
-                std::cout << std::format( "Thread #{} -> [{}]", static_cast<unsigned>( tNum ), FormatTargetMethod( trd->method, trd->index, ctx ) );
+                OmfCli::WriteOut( std::format( "Thread #{} -> [{}]", static_cast<unsigned>( tNum ), FormatTargetMethod( trd->method, trd->index, ctx ) ) );
             } else {
-                std::cout << std::format( "Thread #{} -> [<unset target thread>]", static_cast<unsigned>( tNum ) );
+                OmfCli::WriteOut( std::format( "Thread #{} -> [<unset target thread>]", static_cast<unsigned>( tNum ) ) );
             }
         } else {
-            std::cout << FormatTargetMethod( spec.targetMethodOrThread, spec.targetDatum.value_or( 0 ), ctx );
+            OmfCli::WriteOut( FormatTargetMethod( spec.targetMethodOrThread, spec.targetDatum.value_or( 0 ), ctx ) );
         }
 
         if ( spec.targetDisplacement.has_value( ) ) {
-            std::cout << std::format( " + Disp {}\n", HexOffset( *spec.targetDisplacement, is32Bit ) );
+            OmfCli::WriteOut( std::format( " + Disp {}\n", HexOffset( *spec.targetDisplacement, is32Bit ) ) );
         } else {
-            std::cout << " (No Displacement, P=1)\n";
+            OmfCli::WriteOut( " (No Displacement, P=1)\n" );
         }
     }
 
     void PrintHexDump( std::span<std::byte const> const data, std::uint32_t const startOffset = 0, std::string_view const indent = "      " ) {
         if ( data.empty( ) ) {
-            std::cout << indent << "<empty data>\n";
+            OmfCli::WriteOut( std::format( "{}<empty data>\n", indent ) );
             return;
         }
 
+        std::string line;
+        line.reserve( 96u );
         for ( std::size_t i { }, limit { data.size( ) }; i < limit; i += 16u ) {
             std::size_t const lineCount { std::min<std::size_t>( 16u, data.size( ) - i ) };
-            std::cout << indent << Hex32( startOffset + static_cast<std::uint32_t>( i ) ) << " : ";
+            line.clear( );
+            line.append( indent );
+            line.append( Hex32( startOffset + static_cast<std::uint32_t>( i ) ) );
+            line.append( " : " );
 
             for ( std::size_t j { }; j < 16u; ++j ) {
                 if ( j == 8u ) {
-                    std::cout << " ";
+                    line.push_back( ' ' );
                 }
                 if ( j < lineCount ) {
-                    std::cout << std::format( "{:02X} ", std::to_integer<unsigned>( data[i + j] ) );
+                    line.append( std::format( "{:02X} ", std::to_integer<unsigned>( data[i + j] ) ) );
                 } else {
-                    std::cout << "   ";
+                    line.append( "   " );
                 }
             }
 
-            std::cout << " |";
+            line.append( " |" );
             for ( std::size_t j { }; j < lineCount; ++j ) {
                 unsigned char const ch { std::to_integer<unsigned char>( data[i + j] ) };
-                std::cout << ( ( ( ch >= 0x20u ) && ( ch <= 0x7Eu ) ) ? static_cast<char>( ch ) : '.' );
+                line.push_back( ( ( ch >= 0x20u ) && ( ch <= 0x7Eu ) ) ? static_cast<char>( ch ) : '.' );
             }
-            std::cout << "|\n";
+            line.append( "|\n" );
+            OmfCli::WriteOut( line );
         }
     }
 
@@ -427,11 +482,11 @@ namespace {
             auto const& block { blocks[i] };
             if ( std::holds_alternative<std::vector<std::byte>>( block.content ) ) {
                 auto const& bytes { std::get<std::vector<std::byte>>( block.content ) };
-                std::cout << indent << std::format( "Block [{}]: Repeat={}, leaf bytes ({} bytes):\n", i, block.repeatCount, bytes.size( ) );
+                OmfCli::WriteOut( std::format( "{}Block [{}]: Repeat={}, leaf bytes ({} bytes):\n", indent, i, block.repeatCount, bytes.size( ) ) );
                 PrintHexDump( bytes, 0, newIndent );
             } else {
                 auto const& nested { std::get<std::vector<Omf::OmfLidataRecord::IteratedDataBlock>>( block.content ) };
-                std::cout << indent << std::format( "Block [{}]: Repeat={}, nested blocks ({}):\n", i, block.repeatCount, nested.size( ) );
+                OmfCli::WriteOut( std::format( "{}Block [{}]: Repeat={}, nested blocks ({}):\n", indent, i, block.repeatCount, nested.size( ) ) );
                 PrintIteratedDataBlocks( nested, newIndent );
             }
         }
@@ -446,59 +501,60 @@ namespace {
 
         if ( auto const* hdr { rec.As<Omf::OmfHeaderRecord>( ) }; hdr ) {
             ctx.Reset( );
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Header kind : {}\n"
                 "    Module name : \"{}\"\n",
                 hdr->IsLibraryHeader( ) ? "LHEADR (Library Module)" : "THEADR (Translator Module)",
-                hdr->GetModuleName( )
-            );
+                OmfCli::DecodeOmfString( hdr->GetModuleName( ), opts.codePage )
+            ) );
         } else if ( auto const* rhdr { rec.As<Omf::OmfRheadrRecord>( ) }; rhdr ) {
             ctx.Reset( );
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Module name : \"{}\"\n"
                 "    Module type : {}\n",
-                rhdr->GetModuleName( ),
+                OmfCli::DecodeOmfString( rhdr->GetModuleName( ), opts.codePage ),
                 Hex8( rhdr->GetModuleType( ) )
-            );
+            ) );
             if ( !rhdr->GetTrailingAttributes( ).empty( ) ) {
-                std::cout << std::format( "    Attributes  : {} byte(s)\n", rhdr->GetTrailingAttributes( ).size( ) );
+                OmfCli::WriteOut( std::format( "    Attributes  : {} byte(s)\n", rhdr->GetTrailingAttributes( ).size( ) ) );
                 PrintHexDump( rhdr->GetTrailingAttributes( ), 0, "      " );
             }
         } else if ( auto const* coment { rec.As<Omf::OmfComentRecord>( ) }; coment ) {
             std::uint8_t const cls  { coment->GetCommentClass( ) };
             auto const         data { coment->GetCommentData( )  };
 
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Flags       : NoPurge={}, NoList={}\n"
                 "    Class       : {} ({})\n",
                 ( coment->IsNoPurge( ) ? "true" : "false" ), ( coment->IsNoList( ) ? "true" : "false" ),
                 Hex8( cls ), GetComentClassDescription( cls )
-            );
+            ) );
 
-            // Check if the comment data is purely printable ASCII text
-            if ( IsPrintable( data ) ) {
-                std::string_view const text( reinterpret_cast<char const*>( data.data( ) ), data.size( ) );
-                std::cout << std::format( "    Text        : \"{}\"\n", text );
+            // Print comment data as text when printable (allowing high-bit code page bytes on known text classes)
+            if ( IsPrintable( data, IsTextComentClass( cls ) ) ) {
+                std::string_view const rawText( reinterpret_cast<char const*>( data.data( ) ), data.size( ) );
+                std::string const      text { NormalizeLineEndings( OmfCli::DecodeOmfString( rawText, opts.codePage ) ) };
+                OmfCli::WriteOut( std::format( "    Text        : \"{}\"\n", text ) );
             }
             if ( !data.empty( ) ) {
-                std::cout << std::format( "    Data bytes  : {} byte(s)\n", data.size( ) );
+                OmfCli::WriteOut( std::format( "    Data bytes  : {} byte(s)\n", data.size( ) ) );
                 PrintHexDump( data, 0, "      " );
             }
         } else if ( auto const* lnames { rec.As<Omf::OmfLnamesRecord>( ) }; lnames ) {
             auto const& names { lnames->GetNames( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Scope       : {}\n"
                 "    Name count  : {}\n",
                 ( lnames->IsLocal( ) ? "LLNAMES (Local)" : "LNAMES (Global)" ),
                 names.size( )
-            );
+            ) );
             for ( auto const& name : names ) {
                 std::size_t const oneBasedIdx { ctx.AddLname( name ) };
-                std::cout << std::format( "      Name #{:3} : \"{}\"\n", oneBasedIdx, name );
+                OmfCli::WriteOut( std::format( "      Name #{:3} : \"{}\"\n", oneBasedIdx, OmfCli::DecodeOmfString( name, opts.codePage ) ) );
             }
         } else if ( auto const* seg { rec.As<Omf::OmfSegdefRecord>( ) }; seg ) {
             std::size_t const segNumber { ctx.AddSegment( seg->GetSegmentNameIndex( ), seg->GetClassNameIndex( ) ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Segment #   : {}\n"
                 "    Segment name: {}\n"
                 "    Class name  : {}\n"
@@ -517,135 +573,135 @@ namespace {
                 seg->IsUse32( ) ? "true (32-bit)" : "false (16-bit)",
                 HexOffset( seg->GetSegmentLength( ), is32 ),
                 seg->GetSegmentLength( )
-            );
+            ) );
             if ( seg->GetAlignment( ) == Omf::OmfSegdefRecord::Alignment::Absolute ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "    Abs address : Frame={}, Offset={}\n",
                     Hex16( seg->GetAbsoluteFrame( ).value_or( 0 ) ),
                     Hex8( seg->GetAbsoluteOffset( ).value_or( 0 ) )
-                );
+                ) );
             }
         } else if ( auto const* grp { rec.As<Omf::OmfGrpdefRecord>( ) }; grp ) {
             std::size_t const grpNumber { ctx.AddGroup( grp->GetGroupNameIndex( ) ) };
             auto const&       comps     { grp->GetComponents( )                     };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Group #     : {}\n"
                 "    Group name  : {}\n"
                 "    Components  : {}\n",
                 grpNumber,
                 ctx.FormatNameIndex( grp->GetGroupNameIndex( ) ),
                 comps.size( )
-            );
+            ) );
             for ( std::size_t i { }, limit { comps.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{}] Descriptor={}, Segment={}\n",
                     i,
                     Hex8( comps[i].descriptor ),
                     ctx.FormatSegmentIndex( comps[i].segmentIndex )
-                );
+                ) );
             }
         } else if ( auto const* pub { rec.As<Omf::OmfPubdefRecord>( ) }; pub ) {
             auto const& syms { pub->GetSymbols( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Visibility  : {}\n"
                 "    Base group  : {}\n"
                 "    Base segment: {}\n",
                 pub->IsLocal( ) ? "Local (LPUBDEF)" : "Public (PUBDEF)",
                 ctx.FormatGroupIndex( pub->GetBaseGroup( ) ),
                 ctx.FormatSegmentIndex( pub->GetBaseSegment( ) )
-            );
+            ) );
             if ( pub->GetBaseFrame( ).has_value( ) ) {
-                std::cout << std::format( "    Base frame  : {}\n", Hex16( *pub->GetBaseFrame( ) ) );
+                OmfCli::WriteOut( std::format( "    Base frame  : {}\n", Hex16( *pub->GetBaseFrame( ) ) ) );
             }
-            std::cout << std::format( "    Symbol count: {}\n", syms.size( ) );
+            OmfCli::WriteOut( std::format( "    Symbol count: {}\n", syms.size( ) ) );
             for ( std::size_t i { }, limit { syms.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Offset={}, Type=#{}, Name=\"{}\"\n",
                     i,
                     HexOffset( syms[i].offset, is32 ),
                     syms[i].typeIndex.value,
-                    Omf::DemangleSymbol( syms[i].name, opts.demangleStyle )
-                );
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( syms[i].name, opts.demangleStyle ), opts.codePage )
+                ) );
             }
         } else if ( auto const* ext { rec.As<Omf::OmfExtdefRecord>( ) }; ext ) {
             auto const& syms { ext->GetSymbols( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Visibility  : {}\n"
                 "    Symbol count: {}\n",
                 ext->IsLocal( ) ? "Local (LEXTDEF)" : "Global (EXTDEF)",
                 syms.size( )
-            );
+            ) );
             for ( auto const& sym : syms ) {
                 std::size_t const extIdx { ctx.AddExternal( sym.name ) };
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      Ext #{:3} : Type=#{}, Name=\"{}\"\n",
                     extIdx,
                     sym.typeIndex.value,
-                    Omf::DemangleSymbol( sym.name, opts.demangleStyle )
-                );
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( sym.name, opts.demangleStyle ), opts.codePage )
+                ) );
             }
         } else if ( auto const* cext { rec.As<Omf::OmfCextdefRecord>( ) }; cext ) {
             auto const& exts { cext->GetExternals( ) };
-            std::cout << std::format( "    External Cnt: {}\n", exts.size( ) );
+            OmfCli::WriteOut( std::format( "    External Cnt: {}\n", exts.size( ) ) );
             for ( auto const& e : exts ) {
                 std::size_t const extIdx { ctx.AddComdatExternal( e.logicalNameIndex ) };
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      Ext #{:3} : LogicalName={}, Type=#{}\n",
                     extIdx,
                     ctx.FormatSymbolNameIndex( e.logicalNameIndex ),
                     e.typeIndex.value
-                );
+                ) );
             }
         } else if ( auto const* typ { rec.As<Omf::OmfTypdefRecord>( ) }; typ ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Type name   : \"{}\"\n"
                 "    Descriptor  : {} byte(s)\n",
-                typ->GetTypeName( ),
+                OmfCli::DecodeOmfString( typ->GetTypeName( ), opts.codePage ),
                 typ->GetRawTypeDescriptor( ).size( )
-            );
+            ) );
             PrintHexDump( typ->GetRawTypeDescriptor( ), 0, "      " );
         } else if ( auto const* loc { rec.As<Omf::OmfLocsymRecord>( ) }; loc ) {
             auto const& syms { loc->GetSymbols( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Base group  : {}\n"
                 "    Base segment: {}\n",
                 ctx.FormatGroupIndex( loc->GetBaseGroup( ) ),
                 ctx.FormatSegmentIndex( loc->GetBaseSegment( ) )
-            );
+            ) );
             if ( loc->GetBaseFrame( ).has_value( ) ) {
-                std::cout << std::format( "    Base frame  : {}\n", Hex16( *loc->GetBaseFrame( ) ) );
+                OmfCli::WriteOut( std::format( "    Base frame  : {}\n", Hex16( *loc->GetBaseFrame( ) ) ) );
             }
-            std::cout << std::format( "    Symbol count: {}\n", syms.size( ) );
+            OmfCli::WriteOut( std::format( "    Symbol count: {}\n", syms.size( ) ) );
             for ( std::size_t i { }, limit { syms.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Offset={}, Type=#{}, Name=\"{}\"\n",
                     i,
                     HexOffset( syms[i].offset, is32 ),
                     syms[i].typeIndex.value,
-                    Omf::DemangleSymbol( syms[i].name, opts.demangleStyle )
-                );
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( syms[i].name, opts.demangleStyle ), opts.codePage )
+                ) );
             }
         } else if ( auto const* lin { rec.As<Omf::OmfLinnumRecord>( ) }; lin ) {
             auto const& entries { lin->GetEntries( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Base group  : {}\n"
                 "    Base segment: {}\n"
                 "    Line entries: {}\n",
                 ctx.FormatGroupIndex( lin->GetBaseGroup( ) ),
                 ctx.FormatSegmentIndex( lin->GetBaseSegment( ) ),
                 entries.size( )
-            );
+            ) );
             for ( std::size_t i { }, limit { entries.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Line {:5} -> Offset {}\n",
                     i,
                     entries[i].lineNumber,
                     HexOffset( entries[i].offset, is32 )
-                );
+                ) );
             }
         } else if ( auto const* linsym { rec.As<Omf::OmfLinsymRecord>( ) }; linsym ) {
             auto const& entries { linsym->GetEntries( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Flags       : {} ({})\n"
                 "    Symbol name : {}\n"
                 "    Line entries: {}\n",
@@ -653,49 +709,49 @@ namespace {
                 linsym->IsContinuation( ) ? "Continuation" : "First/Primary",
                 ctx.FormatSymbolNameIndex( linsym->GetSymbolNameIndex( ) ),
                 entries.size( )
-            );
+            ) );
             for ( std::size_t i { }, limit { entries.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Line {:5} -> Offset {}\n",
                     i,
                     entries[i].lineNumber,
                     HexOffset( entries[i].offset, is32 )
-                );
+                ) );
             }
         } else if ( auto const* ledata { rec.As<Omf::OmfLedataRecord>( ) }; ledata ) {
             auto const data { ledata->GetData( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Segment     : {}\n"
                 "    Data offset : {}\n"
                 "    Data length : {} byte(s)\n",
                 ctx.FormatSegmentIndex( ledata->GetSegmentIndex( ) ),
                 HexOffset( ledata->GetDataOffset( ), is32 ),
                 data.size( )
-            );
+            ) );
             PrintHexDump( data, ledata->GetDataOffset( ), "      " );
         } else if ( auto const* lidata { rec.As<Omf::OmfLidataRecord>( ) }; lidata ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Segment     : {}\n"
                 "    Data offset : {}\n"
                 "    Top blocks  : {}\n",
                 ctx.FormatSegmentIndex( lidata->GetSegmentIndex( ) ),
                 HexOffset( lidata->GetDataOffset( ), is32 ),
                 lidata->GetBlocks( ).size( )
-            );
+            ) );
             PrintIteratedDataBlocks( lidata->GetBlocks( ), "      " );
             if ( opts.expandLidata ) {
                 auto const expanded { lidata->ExpandData( ) };
-                std::cout << std::format( "    Expanded    : {} byte(s)\n", expanded.size( ) );
+                OmfCli::WriteOut( std::format( "    Expanded    : {} byte(s)\n", expanded.size( ) ) );
                 PrintHexDump( expanded, lidata->GetDataOffset( ), "      " );
             }
         } else if ( auto const* fixupp { rec.As<Omf::OmfFixuppRecord>( ) }; fixupp ) {
             auto const& subs { fixupp->GetSubrecords( ) };
-            std::cout << std::format( "    Subrecords  : {}\n", subs.size( ) );
+            OmfCli::WriteOut( std::format( "    Subrecords  : {}\n", subs.size( ) ) );
             for ( std::size_t i { }, limit { subs.size( ) }; i < limit; ++i ) {
                 if ( std::holds_alternative<Omf::OmfFixuppRecord::ThreadSubrecord>( subs[i] ) ) {
                     auto const& trd { std::get<Omf::OmfFixuppRecord::ThreadSubrecord>( subs[i] ) };
                     ctx.SetThread( trd );
-                    std::cout << std::format(
+                    OmfCli::WriteOut( std::format(
                         "      [{:3}] THREAD ({} Thread #{}): {}\n",
                         i,
                         trd.isFrameThread ? "Frame" : "Target",
@@ -703,10 +759,10 @@ namespace {
                         trd.isFrameThread
                             ? FormatFrameMethod( trd.method, trd.index, ctx )
                             : FormatTargetMethod( trd.method, trd.index, ctx )
-                    );
+                    ) );
                 } else {
                     auto const& fix { std::get<Omf::OmfFixuppRecord::FixupSubrecord>( subs[i] ) };
-                    std::cout << std::format(
+                    OmfCli::WriteOut( std::format(
                         "      [{:3}] FIXUP at DataRecordOffset={} ({}):\n"
                         "            Mode   : {}\n"
                         "            Loc    : {}\n",
@@ -715,43 +771,43 @@ namespace {
                         fix.dataRecordOffset,
                         fix.isSegmentRelative ? "Segment-Relative (M=1)" : "Self-Relative (M=0)",
                         GetFixupLocationName( fix.location )
-                    );
+                    ) );
                     PrintFixupTargetSpec( fix.target, is32, ctx, "            " );
                 }
             }
         } else if ( auto const* comdef { rec.As<Omf::OmfComdefRecord>( ) }; comdef ) {
             auto const& syms { comdef->GetSymbols( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Visibility  : {}\n"
                 "    Symbol count: {}\n",
                 comdef->IsLocal( ) ? "Local (LCOMDEF)" : "Global (COMDEF)",
                 syms.size( )
-            );
+            ) );
             for ( auto const& sym : syms ) {
                 std::size_t const extIdx { ctx.AddExternal( sym.name ) };
                 bool const        isFar  { sym.dataSegmentType == static_cast<std::uint8_t>( Omf::OmfComdefRecord::DataSegmentType::FarComm )  };
                 bool const        isNear { sym.dataSegmentType == static_cast<std::uint8_t>( Omf::OmfComdefRecord::DataSegmentType::NearComm ) };
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      Ext #{:3} : Name=\"{}\", Type=#{}, SegType={} ({})",
                     extIdx,
-                    Omf::DemangleSymbol( sym.name, opts.demangleStyle ),
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( sym.name, opts.demangleStyle ), opts.codePage ),
                     sym.typeIndex.value,
                     Hex8( sym.dataSegmentType ),
                     isFar ? "FAR_COMM" : ( isNear ? "NEAR_COMM" : "SegIdx" )
-                );
+                ) );
                 if ( isFar ) {
-                    std::cout << std::format(
+                    OmfCli::WriteOut( std::format(
                         ", Elements={}, ElemSize={} (Total={} bytes)\n",
                         sym.elementCount,
                         sym.elementSize,
                         sym.elementCount * sym.elementSize
-                    );
+                    ) );
                 } else {
-                    std::cout << std::format( ", Size={} byte(s)\n", sym.elementCount );
+                    OmfCli::WriteOut( std::format( ", Size={} byte(s)\n", sym.elementCount ) );
                 }
             }
         } else if ( auto const* comdat { rec.As<Omf::OmfComdatRecord>( ) }; comdat ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Symbol name : {}\n"
                 "    Flags       : {} [Continuation={}, Iterated={}, Local={}, CodeSeg={}]\n"
                 "    Selection   : {}\n"
@@ -770,113 +826,113 @@ namespace {
                 GetAlignmentName( comdat->GetAlignment( ) ),
                 HexOffset( comdat->GetDataOffset( ), is32 ),
                 comdat->GetTypeIndex( ).value
-            );
+            ) );
 
             if ( comdat->GetAllocationType( ) == Omf::OmfComdatRecord::AllocationType::Explicit ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "    Base group  : {}\n"
                     "    Base segment: {}\n",
                     ctx.FormatGroupIndex( comdat->GetPublicBaseGroup( ) ),
                     ctx.FormatSegmentIndex( comdat->GetPublicBaseSegment( ) )
-                );
+                ) );
                 if ( comdat->GetPublicBaseFrame( ).has_value( ) ) {
-                    std::cout << std::format( "    Base frame  : {}\n", Hex16( *comdat->GetPublicBaseFrame( ) ) );
+                    OmfCli::WriteOut( std::format( "    Base frame  : {}\n", Hex16( *comdat->GetPublicBaseFrame( ) ) ) );
                 }
             }
 
             auto const& payload { comdat->GetDataPayload( ) };
             if ( std::holds_alternative<std::vector<std::byte>>( payload ) ) {
                 auto const& bytes { std::get<std::vector<std::byte>>( payload ) };
-                std::cout << std::format( "    Data bytes  : {} byte(s)\n", bytes.size( ) );
+                OmfCli::WriteOut( std::format( "    Data bytes  : {} byte(s)\n", bytes.size( ) ) );
                 PrintHexDump( bytes, comdat->GetDataOffset( ), "      " );
             } else {
                 auto const& blocks { std::get<std::vector<Omf::OmfLidataRecord::IteratedDataBlock>>( payload ) };
-                std::cout << std::format( "    Iterated blk: {}\n", blocks.size( ) );
+                OmfCli::WriteOut( std::format( "    Iterated blk: {}\n", blocks.size( ) ) );
                 PrintIteratedDataBlocks( blocks, "      " );
             }
         } else if ( auto const* bakpat { rec.As<Omf::OmfBakpatRecord>( ) }; bakpat ) {
             auto const& entries { bakpat->GetEntries( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Segment     : {}\n"
                 "    Location    : {}\n"
                 "    Patch count : {}\n",
                 ctx.FormatSegmentIndex( bakpat->GetSegmentIndex( ) ),
                 GetFixupLocationName( bakpat->GetLocationType( ) ),
                 entries.size( )
-            );
+            ) );
             for ( std::size_t i { }, limit { entries.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Offset={} <- Value={}\n",
                     i,
                     HexOffset( entries[i].offset, is32 ),
                     HexOffset( entries[i].value, is32 )
-                );
+                ) );
             }
         } else if ( auto const* nbkpat { rec.As<Omf::OmfNbkpatRecord>( ) }; nbkpat ) {
             auto const& entries { nbkpat->GetEntries( ) };
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    COMDAT name : {}\n"
                 "    Location    : {}\n"
                 "    Patch count : {}\n",
                 ctx.FormatSymbolNameIndex( nbkpat->GetPublicNameIndex( ) ),
                 GetFixupLocationName( nbkpat->GetLocationType( ) ),
                 entries.size( )
-            );
+            ) );
             for ( std::size_t i { }, limit { entries.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Offset={} <- Value={}\n",
                     i,
                     HexOffset( entries[i].offset, is32 ),
                     HexOffset( entries[i].value, is32 )
-                );
+                ) );
             }
         } else if ( auto const* alias { rec.As<Omf::OmfAliasRecord>( ) }; alias ) {
             auto const& aliases { alias->GetAliases( ) };
-            std::cout << std::format( "    Alias count : {}\n", aliases.size( ) );
+            OmfCli::WriteOut( std::format( "    Alias count : {}\n", aliases.size( ) ) );
             for ( std::size_t i { }, limit { aliases.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{}] \"{}\" -> \"{}\"\n",
                     i,
-                    Omf::DemangleSymbol( aliases[i].aliasName, opts.demangleStyle ),
-                    Omf::DemangleSymbol( aliases[i].substituteName, opts.demangleStyle )
-                );
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( aliases[i].aliasName, opts.demangleStyle ), opts.codePage ),
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( aliases[i].substituteName, opts.demangleStyle ), opts.codePage )
+                ) );
             }
         } else if ( auto const* vernum { rec.As<Omf::OmfVernumRecord>( ) }; vernum ) {
-            std::cout << std::format( "    OMF version : \"{}\"\n", vernum->GetVersion( ) );
+            OmfCli::WriteOut( std::format( "    OMF version : \"{}\"\n", OmfCli::DecodeOmfString( vernum->GetVersion( ), opts.codePage ) ) );
         } else if ( auto const* vendext { rec.As<Omf::OmfVendextRecord>( ) }; vendext ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Subtype     : {}\n"
                 "    Ext data    : {} byte(s)\n",
                 Hex16( vendext->GetSubtype( ) ),
                 vendext->GetExtensionData( ).size( )
-            );
+            ) );
             PrintHexDump( vendext->GetExtensionData( ), 0, "      " );
         } else if ( auto const* modend { rec.As<Omf::OmfModendRecord>( ) }; modend ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Main module : {}\n"
                 "    Has start   : {}\n",
                 modend->IsMainModule( )     ? "true" : "false",
                 modend->HasStartAddress( )  ? "true" : "false"
-            );
+            ) );
             if ( modend->HasStartAddress( ) ) {
                 auto const& start { modend->GetStartAddress( ) };
                 if ( std::holds_alternative<Omf::FixupTargetSpec>( start ) ) {
-                    std::cout << "    Start kind  : Relocatable Entry Point\n";
+                    OmfCli::WriteOut( "    Start kind  : Relocatable Entry Point\n" );
                     PrintFixupTargetSpec( std::get<Omf::FixupTargetSpec>( start ), is32, ctx, "      " );
                 } else if ( std::holds_alternative<Omf::OmfModendRecord::AbsoluteStartAddress>( start ) ) {
                     auto const& absAddr { std::get<Omf::OmfModendRecord::AbsoluteStartAddress>( start ) };
-                    std::cout << std::format(
+                    OmfCli::WriteOut( std::format(
                         "    Start kind  : Physical / Absolute Entry Point\n"
                         "      Frame     : {}\n"
                         "      Offset    : {}\n",
                         Hex16( absAddr.frameNumber ),
                         HexOffset( absAddr.offset, is32 )
-                    );
+                    ) );
                 }
             }
         } else if ( auto const* regint { rec.As<Omf::OmfRegintRecord>( ) }; regint ) {
             auto const& entries { regint->GetEntries( ) };
-            std::cout << std::format( "    Reg entries : {}\n", entries.size( ) );
+            OmfCli::WriteOut( std::format( "    Reg entries : {}\n", entries.size( ) ) );
             for ( std::size_t i { }, limit { entries.size( ) }; i < limit; ++i ) {
                 char const* regName { "Unknown" };
                 switch ( entries[i].registerId ) {
@@ -885,52 +941,52 @@ namespace {
                     case Omf::OmfRegintRecord::RegisterId::Ds:      regName = "DS";    break;
                     case Omf::OmfRegintRecord::RegisterId::Es:      regName = "ES";    break;
                 }
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{}] Register={}, Relocatable={}\n",
                     i,
                     regName,
                     entries[i].isRelocatable ? "true" : "false"
-                );
+                ) );
                 if ( entries[i].isRelocatable ) {
                     PrintFixupTargetSpec( entries[i].relocTarget, false, ctx, "            " );
                 } else if ( entries[i].explicitOffset.has_value( ) ) {
-                    std::cout << std::format(
+                    OmfCli::WriteOut( std::format(
                         "            Frame={}, Offset={}\n",
                         Hex16( entries[i].explicitFrame ),
                         Hex16( *entries[i].explicitOffset )
-                    );
+                    ) );
                 } else {
-                    std::cout << std::format( "            Frame={}\n", Hex16( entries[i].explicitFrame ) );
+                    OmfCli::WriteOut( std::format( "            Frame={}\n", Hex16( entries[i].explicitFrame ) ) );
                 }
             }
         } else if ( auto const* redata { rec.As<Omf::OmfRedataRecord>( ) }; redata ) {
-            std::cout << "    Base spec   :\n";
+            OmfCli::WriteOut( "    Base spec   :\n" );
             PrintFixupTargetSpec( redata->GetBaseSpec( ), false, ctx, "      " );
-            std::cout << std::format( "    Data bytes  : {} byte(s)\n", redata->GetData( ).size( ) );
+            OmfCli::WriteOut( std::format( "    Data bytes  : {} byte(s)\n", redata->GetData( ).size( ) ) );
             PrintHexDump( redata->GetData( ), 0, "      " );
         } else if ( auto const* ridata { rec.As<Omf::OmfRidataRecord>( ) }; ridata ) {
-            std::cout << "    Base spec   :\n";
+            OmfCli::WriteOut( "    Base spec   :\n" );
             PrintFixupTargetSpec( ridata->GetBaseSpec( ), false, ctx, "      " );
             PrintIteratedDataBlocks( ridata->GetBlocks( ), "      " );
         } else if ( auto const* ovldef { rec.As<Omf::OmfOvldefRecord>( ) }; ovldef ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Overlay name: \"{}\"\n"
                 "    Location    : Block={}, ByteOffset={}\n"
                 "    Attributes  : {}, SharedIdx=#{}, AdjacentIdx=#{}\n",
-                ovldef->GetOverlayName( ),
+                OmfCli::DecodeOmfString( ovldef->GetOverlayName( ), opts.codePage ),
                 ovldef->GetLocationBlock( ),
                 Hex16( ovldef->GetLocationByteOffset( ) ),
                 Hex8( ovldef->GetOverlayAttributes( ) ),
                 ovldef->GetSharedOverlayIndex( ).value,
                 ovldef->GetAdjacentOverlayIndex( ).value
-            );
+            ) );
         } else if ( auto const* endrec { rec.As<Omf::OmfEndrecRecord>( ) }; endrec ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    End type    : {}\n",
                 endrec->GetEndType( ) == Omf::OmfEndrecRecord::EndType::Overlay ? "Overlay" : "Block"
-            );
+            ) );
         } else if ( auto const* blkdef { rec.As<Omf::OmfBlkdefRecord>( ) }; blkdef ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Block name  : \"{}\"\n"
                 "    Base group  : {}\n"
                 "    Base segment: {}\n"
@@ -938,50 +994,50 @@ namespace {
                 "    Block length: {}\n"
                 "    Proc flags  : {}\n"
                 "    Type index  : #{}\n",
-                Omf::DemangleSymbol( blkdef->GetBlockName( ), opts.demangleStyle ),
+                OmfCli::DecodeOmfString( Omf::DemangleSymbol( blkdef->GetBlockName( ), opts.demangleStyle ), opts.codePage ),
                 ctx.FormatGroupIndex( blkdef->GetBaseGroup( ) ),
                 ctx.FormatSegmentIndex( blkdef->GetBaseSegment( ) ),
                 HexOffset( blkdef->GetBlockOffset( ), is32 ),
                 HexOffset( blkdef->GetBlockLength( ), is32 ),
                 Hex8( blkdef->GetProcedureFlags( ) ),
                 blkdef->GetTypeIndex( ).value
-            );
+            ) );
         } else if ( rec.As<Omf::OmfBlkendRecord>( ) ) {
-            std::cout << "    <Block End>\n";
+            OmfCli::WriteOut( "    <Block End>\n" );
         } else if ( auto const* debsym { rec.As<Omf::OmfDebsymRecord>( ) }; debsym ) {
             auto const& syms { debsym->GetSymbols( ) };
-            std::cout << std::format( "    Frame method: {}\n", Hex8( debsym->GetFrameMethod( ) ) );
+            OmfCli::WriteOut( std::format( "    Frame method: {}\n", Hex8( debsym->GetFrameMethod( ) ) ) );
             PrintFixupTargetSpec( debsym->GetBaseSpec( ), false, ctx, "      " );
-            std::cout << std::format( "    Symbol count: {}\n", syms.size( ) );
+            OmfCli::WriteOut( std::format( "    Symbol count: {}\n", syms.size( ) ) );
             for ( std::size_t i { }, limit { syms.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Offset={}, Type=#{}, Name=\"{}\"\n",
                     i,
                     Hex16( static_cast<std::uint16_t>( syms[i].offset ) ),
                     syms[i].typeIndex.value,
-                    Omf::DemangleSymbol( syms[i].name, opts.demangleStyle )
-                );
+                    OmfCli::DecodeOmfString( Omf::DemangleSymbol( syms[i].name, opts.demangleStyle ), opts.codePage )
+                ) );
             }
         } else if ( auto const* pedata { rec.As<Omf::OmfPedataRecord>( ) }; pedata ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Frame number: {}\n"
                 "    Offset      : {}\n"
                 "    Data bytes  : {} byte(s)\n",
                 Hex16( pedata->GetFrameNumber( ) ),
                 Hex8( pedata->GetOffset( ) ),
                 pedata->GetData( ).size( )
-            );
+            ) );
             PrintHexDump( pedata->GetData( ), pedata->GetOffset( ), "      " );
         } else if ( auto const* pidata { rec.As<Omf::OmfPidataRecord>( ) }; pidata ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Frame number: {}\n"
                 "    Offset      : {}\n",
                 Hex16( pidata->GetFrameNumber( ) ),
                 Hex8( pidata->GetOffset( ) )
-            );
+            ) );
             PrintIteratedDataBlocks( pidata->GetBlocks( ), "      " );
         } else if ( auto const* libhed { rec.As<Omf::OmfLibhedRecord>( ) }; libhed ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Module count: {}\n"
                 "    Dictionary  : Block={}, ByteOffset={}\n"
                 "    Flags       : {}\n",
@@ -989,35 +1045,38 @@ namespace {
                 libhed->GetDictionaryBlockNumber( ),
                 Hex16( libhed->GetDictionaryByteOffset( ) ),
                 Hex8( libhed->GetFlags( ) )
-            );
+            ) );
         } else if ( auto const* libnam { rec.As<Omf::OmfLibnamRecord>( ) }; libnam ) {
             auto const& names { libnam->GetModuleNames( ) };
-            std::cout << std::format( "    Module names: {}\n", names.size( ) );
+            OmfCli::WriteOut( std::format( "    Module names: {}\n", names.size( ) ) );
             for ( std::size_t i { }, limit { names.size( ) }; i < limit; ++i ) {
-                std::cout << std::format( "      [{:3}] \"{}\"\n", i, names[i] );
+                OmfCli::WriteOut( std::format( "      [{:3}] \"{}\"\n", i, OmfCli::DecodeOmfString( names[i], opts.codePage ) ) );
             }
         } else if ( auto const* libloc { rec.As<Omf::OmfLiblocRecord>( ) }; libloc ) {
             auto const& locs { libloc->GetLocations( ) };
-            std::cout << std::format( "    Locations   : {}\n", locs.size( ) );
+            OmfCli::WriteOut( std::format( "    Locations   : {}\n", locs.size( ) ) );
             for ( std::size_t i { }, limit { locs.size( ) }; i < limit; ++i ) {
-                std::cout << std::format(
+                OmfCli::WriteOut( std::format(
                     "      [{:3}] Block={}, ByteOffset={}\n",
                     i,
                     locs[i].blockNumber,
                     Hex16( locs[i].byteOffset )
-                );
+                ) );
             }
         } else if ( auto const* libdic { rec.As<Omf::OmfLibdicRecord>( ) }; libdic ) {
             auto const& groups { libdic->GetModulePublicGroups( ) };
-            std::cout << std::format( "    Module groups : {}\n", groups.size( ) );
+            OmfCli::WriteOut( std::format( "    Module groups : {}\n", groups.size( ) ) );
             for ( std::size_t g { }, limit { groups.size( ) }; g < limit; ++g ) {
-                std::cout << std::format( "      Module [{}] ({} symbol(s)):\n", g, groups[g].size( ) );
+                OmfCli::WriteOut( std::format( "      Module [{}] ({} symbol(s)):\n", g, groups[g].size( ) ) );
                 for ( auto const& sym : groups[g] ) {
-                    std::cout << std::format( "        - \"{}\"\n", Omf::DemangleSymbol( sym, opts.demangleStyle ) );
+                    OmfCli::WriteOut( std::format(
+                        "        - \"{}\"\n",
+                        OmfCli::DecodeOmfString( Omf::DemangleSymbol( sym, opts.demangleStyle ), opts.codePage )
+                    ) );
                 }
             }
         } else if ( auto const* mshdr { rec.As<Omf::OmfMsLibHeaderRecord>( ) }; mshdr ) {
-            std::cout << std::format(
+            OmfCli::WriteOut( std::format(
                 "    Page size   : {} bytes\n"
                 "    Dict offset : {} ({})\n"
                 "    Dict blocks : {} (512-byte blocks)\n"
@@ -1028,199 +1087,225 @@ namespace {
                 mshdr->GetDictionaryBlockCount( ),
                 Hex8( mshdr->GetFlags( ) ),
                 mshdr->IsCaseSensitive( ) ? "case-sensitive" : "case-insensitive"
-            );
+            ) );
         } else if ( auto const* msend { rec.As<Omf::OmfMsLibEndRecord>( ) }; msend ) {
-            std::cout << std::format( "    Padding     : {} byte(s)\n", msend->GetPaddingBytes( ).size( ) );
+            OmfCli::WriteOut( std::format( "    Padding     : {} byte(s)\n", msend->GetPaddingBytes( ).size( ) ) );
         } else if ( auto const* unk { rec.As<Omf::OmfUnknownRecord>( ) }; unk ) {
-            std::cout << std::format( "    Unknown rec : {} payload byte(s)\n", unk->GetRawPayload( ).size( ) );
+            OmfCli::WriteOut( std::format( "    Unknown rec : {} payload byte(s)\n", unk->GetRawPayload( ).size( ) ) );
             PrintHexDump( unk->GetRawPayload( ), 0, "      " );
         }
 
         if ( opts.showRawPayload && !rec.As<Omf::OmfUnknownRecord>( ) ) {
-            std::cout << std::format( "    Raw payload ({} bytes):\n", rec.GetRawPayload( ).size( ) );
+            OmfCli::WriteOut( std::format( "    Raw payload ({} bytes):\n", rec.GetRawPayload( ).size( ) ) );
             PrintHexDump( rec.GetRawPayload( ), 0, "      " );
         }
     }
 
-    void PrintUsage( char const* progName ) {
-        std::cerr << std::format(
+    void PrintUsage( std::string_view const progName ) {
+        OmfCli::WriteErr( std::format(
             "Usage:\n"
             "  {} <input.obj|input.lib>... [options]\n\n"
             "Options:\n"
             "  --demangle[=msc|bc|ow]  Demangle C++ symbol names (default: auto-detect when flag is given)\n"
+            "  --codepage=<cp>         OMF text code page for display (default: 437; e.g. 437, 850, 852, 858, 866, 1252, utf8)\n"
             "  --raw                   Hex-dump the raw interior payload bytes of every record\n"
             "  --expand-lidata         Expand repeating LIDATA blocks and hex-dump the expanded bytes\n"
             "  --summary               Print only the 1-line header summary for each record\n",
             progName
-        );
+        ) );
+    }
+
+    int RunMain( std::span<OmfCli::ArgChar const* const> const args ) {
+        std::string const progName { args.empty( ) ? std::string { "omfdump" } : OmfCli::ArgToUtf8( args[0] ) };
+        if ( args.size( ) < 2u ) {
+            PrintUsage( progName );
+            return 1;
+        }
+
+        std::vector<std::filesystem::path> inputPaths;
+        DumpOptions                        opts { };
+
+        for ( std::size_t i { 1u }, argLimit { args.size( ) }; i < argLimit; ++i ) {
+            OmfCli::ArgView const rawArg { args[i] };
+            auto const            ascii  { OmfCli::TryToAscii( rawArg ) };
+            if ( !ascii.has_value( ) ) {
+                OmfCli::AppendExpandedPath( rawArg, inputPaths );
+                continue;
+            }
+
+            std::string_view const arg { *ascii };
+            if ( arg == "--" ) {
+                for ( std::size_t j { i + 1u }; j < argLimit; ++j ) {
+                    OmfCli::AppendExpandedPath( args[j], inputPaths );
+                }
+                break;
+            } else if ( auto const res { Omf::ParseDemangleOption( arg, opts.demangleStyle ) }; res == Omf::DemangleArgResult::Parsed ) {
+                continue;
+            } else if ( res == Omf::DemangleArgResult::InvalidValue ) {
+                OmfCli::WriteErr( std::format( "Error: Invalid demangle style in '{}' (expected msc, bc, or ow)\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else if ( auto const cpRes { OmfCli::ParseCodePageOption( arg, opts.codePage ) }; cpRes == OmfCli::CodePageArgResult::Parsed ) {
+                continue;
+            } else if ( cpRes == OmfCli::CodePageArgResult::InvalidValue ) {
+                OmfCli::WriteErr( std::format( "Error: Invalid or unsupported code page in '{}'\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else if ( arg == "--raw" ) {
+                opts.showRawPayload = true;
+            } else if ( arg == "--expand-lidata" ) {
+                opts.expandLidata = true;
+            } else if ( arg == "--summary" ) {
+                opts.summaryOnly = true;
+            } else if ( OmfCli::IsHelpFlag( arg ) ) {
+                PrintUsage( progName );
+                return 0;
+            } else if ( arg.starts_with( '-' ) ) {
+                OmfCli::WriteErr( std::format( "Error: Unknown option '{}'\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else {
+                OmfCli::AppendExpandedPath( rawArg, inputPaths );
+            }
+        }
+
+        if ( inputPaths.empty( ) ) {
+            PrintUsage( progName );
+            return 1;
+        }
+
+        int  exitCode    { };
+        bool skipNewLine { };
+
+        for ( std::size_t fileIdx { }, fileLimit { inputPaths.size( ) }; fileIdx < fileLimit; ++fileIdx ) {
+            std::filesystem::path const& inputPath        { inputPaths[fileIdx]              };
+            std::string const            inputPathDisplay { OmfCli::PathToUtf8( inputPath )  };
+
+            if ( ( fileIdx > 0 ) && !skipNewLine ) {
+                OmfCli::WriteOut( "\n" );
+            }
+            skipNewLine = false;
+
+            try {
+                Omf::OmfFile const  omfFile { Omf::OmfFile::LoadFromFile( inputPath ) };
+                auto         const  records { omfFile.GetRecords( ) };
+                auto         const& modules { omfFile.GetModules( ) };
+
+                OmfCli::WriteOut( std::format(
+                    "=============================================================================\n"
+                    "File:        {}\n"
+                    "Records:     {}\n"
+                    "Modules:     {}\n"
+                    "=============================================================================\n\n",
+                    inputPathDisplay,
+                    records.size( ),
+                    modules.size( )
+                ) );
+
+                ModuleContext ctx         { opts.demangleStyle, opts.codePage };
+                std::size_t   fileOffset  { };
+                std::size_t   moduleIndex { };
+
+                for ( std::size_t i { }, recLimit { records.size( ) }; i < recLimit; ++i ) {
+                    Omf::OmfRecord  const& rec          { *records[i]                  };
+                    Omf::RecordType const  type         { rec.GetRecordType( )         };
+                    std::size_t     const  payloadLen   { rec.GetRawPayload( ).size( ) };
+                    std::size_t     const  recordLen    { payloadLen + 1u              };
+                    std::size_t     const  totalBytes   {  recordLen + 3u              };
+                    std::uint8_t    const  origChecksum { rec.GetOriginalChecksum( )   };
+                    std::uint8_t    const  calcChecksum { rec.ComputeChecksum( )       };
+                    bool            const  isMsLib      { ( type == Omf::RecordType::MsLibHeader ) || ( type == Omf::RecordType::MsLibEnd ) };
+
+                    OmfCli::WriteOut( std::format(
+                        "[{:4}] {}  {:<10} ({})  Len={:5} (Payload={:5})  ",
+                        i,
+                        Hex32( static_cast<std::uint32_t>( fileOffset ) ),
+                        GetRecordTypeName( type ),
+                        Hex8( static_cast<std::uint8_t>( type ) ),
+                        recordLen,
+                        payloadLen
+                    ) );
+
+                    if ( isMsLib ) {
+                        OmfCli::WriteOut( std::format( "PadByte={}\n", Hex8( origChecksum ) ) );
+                    } else if ( origChecksum == 0u ) {
+                        OmfCli::WriteOut( "Chksum=0x00 (unchecked)\n" );
+                    } else if ( rec.HasValidChecksum( ) ) {
+                        OmfCli::WriteOut( std::format( "Chksum={} (OK)\n", Hex8( origChecksum ) ) );
+                    } else {
+                        OmfCli::WriteOut( std::format( "Chksum={} (BAD: expected {})\n", Hex8( origChecksum ), Hex8( calcChecksum ) ) );
+                    }
+
+                    if ( !opts.summaryOnly ) {
+                        DumpRecordDetails( rec, ctx, opts );
+                        OmfCli::WriteOut( "\n" );
+                    }
+
+                    fileOffset += totalBytes;
+
+                    // Advance fileOffset past any .LIB inter-module page alignment padding
+                    if ( ( ( type == Omf::RecordType::Modend ) || ( type == Omf::RecordType::Modend32 ) ) &&
+                        ( moduleIndex < modules.size( ) ) ) {
+                        auto const padding { modules[moduleIndex].GetTrailingLibraryPadding( ) };
+                        if ( !padding.empty( ) ) {
+                            if ( !opts.summaryOnly ) {
+                                OmfCli::WriteOut( std::format(
+                                    "[{}] {}  <.LIB page alignment padding: {} byte(s)>\n\n",
+                                    ( i < 10000 ) ? "----" : "-----",
+                                    Hex32( static_cast<std::uint32_t>( fileOffset ) ),
+                                    padding.size( )
+                                ) );
+                            }
+                            fileOffset += padding.size( );
+                        }
+                        ++moduleIndex;
+                    }
+                }
+
+                auto const trailingDict { omfFile.GetTrailingLibraryDictionary( ) };
+                if ( !trailingDict.empty( ) ) {
+                    OmfCli::WriteOut( std::format(
+                        "Trailing MS-DOS .LIB hashed dictionary at {} ({} bytes, {} block(s))\n",
+                        Hex32( static_cast<std::uint32_t>( fileOffset ) ),
+                        trailingDict.size( ),
+                        trailingDict.size( ) / 512u
+                    ) );
+                    if ( opts.showRawPayload && !opts.summaryOnly ) {
+                        PrintHexDump( trailingDict, static_cast<std::uint32_t>( fileOffset ), "  " );
+                    }
+                }
+            } catch ( Omf::OmfParseException const& ex ) {
+                OmfCli::WriteErr( std::format(
+                    "OMF parse error in '{}' at offset 0x{:X} (record type 0x{:02X}): {}\n",
+                    inputPathDisplay,
+                    ex.GetFileOffset( ),
+                    static_cast<unsigned>( ex.GetRecordType( ) ),
+                    ex.what( )
+                ) );
+                if ( exitCode == 0 ) {
+                    exitCode = 2;
+                }
+                skipNewLine = true;
+            } catch ( std::exception const& ex ) {
+                OmfCli::WriteErr( std::format( "Error in '{}': {}\n", inputPathDisplay, ex.what( ) ) );
+                if ( exitCode == 0 ) {
+                    exitCode = 3;
+                }
+                skipNewLine = true;
+            }
+        }
+
+        return exitCode;
     }
 
 } // anonymous namespace
 
-int main( int argc, char* argv[] ) {
-    if ( argc < 2 ) {
-        PrintUsage( argv[0] );
-        return 1;
-    }
-
-    std::vector<std::filesystem::path> inputPaths;
-    DumpOptions                        opts { };
-
-    for ( int i { 1 }; i < argc; ++i ) {
-        std::string_view const arg { argv[i] };
-        if ( arg == "--" ) {
-            for ( int j { i + 1 }; j < argc; ++j ) {
-                inputPaths.emplace_back( argv[j] );
-            }
-            break;
-        } else if ( auto const res { Omf::ParseDemangleOption( arg, opts.demangleStyle ) }; res == Omf::DemangleArgResult::Parsed ) {
-            continue;
-        } else if ( res == Omf::DemangleArgResult::InvalidValue ) {
-            std::cerr << std::format( "Error: Invalid demangle style in '{}' (expected msc, bc, or ow)\n\n", arg );
-            PrintUsage( argv[0] );
-            return 1;
-        } else if ( arg == "--raw" ) {
-            opts.showRawPayload = true;
-        } else if ( arg == "--expand-lidata" ) {
-            opts.expandLidata = true;
-        } else if ( arg == "--summary" ) {
-            opts.summaryOnly = true;
-        } else if ( ( arg == "--help" ) || ( arg == "-h" ) || ( arg == "/h" ) || ( arg == "/?" ) ) {
-            PrintUsage( argv[0] );
-            return 0;
-        } else if ( arg.starts_with( '-' ) ) {
-            std::cerr << std::format( "Error: Unknown option '{}'\n\n", arg );
-            PrintUsage( argv[0] );
-            return 1;
-        } else {
-            inputPaths.emplace_back( arg );
-        }
-    }
-
-    if ( inputPaths.empty( ) ) {
-        PrintUsage( argv[0] );
-        return 1;
-    }
-
-    int  exitCode    { };
-    bool skipNewLine { };
-
-    for ( std::size_t fileIdx { }, fileLimit { inputPaths.size( ) }; fileIdx < fileLimit; ++fileIdx ) {
-        std::filesystem::path const& inputPath { inputPaths[fileIdx] };
-
-        if ( ( fileIdx > 0 ) && !skipNewLine ) {
-            std::cout << "\n";
-        }
-        skipNewLine = false;
-
-        try {
-            Omf::OmfFile const  omfFile { Omf::OmfFile::LoadFromFile( inputPath ) };
-            auto         const  records { omfFile.GetRecords( ) };
-            auto         const& modules { omfFile.GetModules( ) };
-
-            std::cout << std::format(
-                "=============================================================================\n"
-                "File:        {}\n"
-                "Records:     {}\n"
-                "Modules:     {}\n"
-                "=============================================================================\n\n",
-                inputPath.string( ),
-                records.size( ),
-                modules.size( )
-            );
-
-            ModuleContext ctx         { opts.demangleStyle };
-            std::size_t   fileOffset  { };
-            std::size_t   moduleIndex { };
-
-            for ( std::size_t i { }, recLimit { records.size( ) }; i < recLimit; ++i ) {
-                Omf::OmfRecord  const& rec          { *records[i]                  };
-                Omf::RecordType const  type         { rec.GetRecordType( )         };
-                std::size_t     const  payloadLen   { rec.GetRawPayload( ).size( ) };
-                std::size_t     const  recordLen    { payloadLen + 1u              };
-                std::size_t     const  totalBytes   {  recordLen + 3u              };
-                std::uint8_t    const  origChecksum { rec.GetOriginalChecksum( )   };
-                std::uint8_t    const  calcChecksum { rec.ComputeChecksum( )       };
-                bool            const  isMsLib      { ( type == Omf::RecordType::MsLibHeader ) || ( type == Omf::RecordType::MsLibEnd ) };
-
-                std::cout << std::format(
-                    "[{:4}] {}  {:<10} ({})  Len={:5} (Payload={:5})  ",
-                    i,
-                    Hex32( static_cast<std::uint32_t>( fileOffset ) ),
-                    GetRecordTypeName( type ),
-                    Hex8( static_cast<std::uint8_t>( type ) ),
-                    recordLen,
-                    payloadLen
-                );
-
-                if ( isMsLib ) {
-                    std::cout << std::format( "PadByte={}\n", Hex8( origChecksum ) );
-                } else if ( origChecksum == 0u ) {
-                    std::cout << "Chksum=0x00 (unchecked)\n";
-                } else if ( rec.HasValidChecksum( ) ) {
-                    std::cout << std::format( "Chksum={} (OK)\n", Hex8( origChecksum ) );
-                } else {
-                    std::cout << std::format( "Chksum={} (BAD: expected {})\n", Hex8( origChecksum ), Hex8( calcChecksum ) );
-                }
-
-                if ( !opts.summaryOnly ) {
-                    DumpRecordDetails( rec, ctx, opts );
-                    std::cout << "\n";
-                }
-
-                fileOffset += totalBytes;
-
-                // Advance fileOffset past any .LIB inter-module page alignment padding
-                if ( ( ( type == Omf::RecordType::Modend ) || ( type == Omf::RecordType::Modend32 ) ) &&
-                    ( moduleIndex < modules.size( ) ) ) {
-                    auto const padding { modules[moduleIndex].GetTrailingLibraryPadding( ) };
-                    if ( !padding.empty( ) ) {
-                        if ( !opts.summaryOnly ) {
-                            std::cout << std::format(
-                                "[{}] {}  <.LIB page alignment padding: {} byte(s)>\n\n",
-                                ( i < 10000 ) ? "----" : "-----",
-                                Hex32( static_cast<std::uint32_t>( fileOffset ) ),
-                                padding.size( )
-                            );
-                        }
-                        fileOffset += padding.size( );
-                    }
-                    ++moduleIndex;
-                }
-            }
-
-            auto const trailingDict { omfFile.GetTrailingLibraryDictionary( ) };
-            if ( !trailingDict.empty( ) ) {
-                std::cout << std::format(
-                    "Trailing MS-DOS .LIB hashed dictionary at {} ({} bytes, {} block(s))\n",
-                    Hex32( static_cast<std::uint32_t>( fileOffset ) ),
-                    trailingDict.size( ),
-                    trailingDict.size( ) / 512u
-                );
-                if ( opts.showRawPayload && !opts.summaryOnly ) {
-                    PrintHexDump( trailingDict, static_cast<std::uint32_t>( fileOffset ), "  " );
-                }
-            }
-        } catch ( Omf::OmfParseException const& ex ) {
-            std::cerr << std::format(
-                "OMF parse error in '{}' at offset 0x{:X} (record type 0x{:02X}): {}\n",
-                inputPath.string( ),
-                ex.GetFileOffset( ),
-                static_cast<unsigned>( ex.GetRecordType( ) ),
-                ex.what( )
-            );
-            if ( exitCode == 0 ) {
-                exitCode = 2;
-            }
-            skipNewLine = true;
-        } catch ( std::exception const& ex ) {
-            std::cerr << std::format( "Error in '{}': {}\n", inputPath.string( ), ex.what( ) );
-            if ( exitCode == 0 ) {
-                exitCode = 3;
-            }
-            skipNewLine = true;
-        }
-    }
-
-    return exitCode;
+#if defined _WIN32
+int wmain( int argc, wchar_t* argv[] ) {
+    return RunMain( { argv, static_cast<std::size_t>( argc ) } );
 }
+#else
+int main( int argc, char* argv[] ) {
+    return RunMain( { argv, static_cast<std::size_t>( argc ) } );
+}
+#endif

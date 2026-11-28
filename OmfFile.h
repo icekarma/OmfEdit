@@ -17,10 +17,12 @@
 #include <variant>
 #include <vector>
 
+#include "OmfDemangle.h"
+
 namespace Omf {
 
     //=========================================================================
-    // OMF Record Type Enumeration (Intel OMF-86, TIS v1.1, MS-DOS .LIB)
+    // OMF record type enumeration (Intel OMF-86, TIS v1.1, MS-DOS .LIB)
     //=========================================================================
 
     enum class RecordType:
@@ -90,7 +92,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // Exceptions & Checksum Policies
+    // Exceptions & checksum policies
     //=========================================================================
 
     class OmfException:
@@ -180,7 +182,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // Strongly-Typed 1-Based OMF Indices (0 = Unspecified / None)
+    // Strongly-typed 1-based OMF indices (0 = unspecified / none)
     //=========================================================================
 
     template <typename Tag>
@@ -202,7 +204,7 @@ namespace Omf {
     using OverlayIndex  = OmfIndex<struct OverlayIndexTag>;
 
     //=========================================================================
-    // Common Fixup / Frame / Target Specification Types
+    // Common Fixup / Frame / Target specification types
     //=========================================================================
 
     enum class FixupLocationType:
@@ -254,7 +256,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // Base Class Shared Among All OMF Record Types
+    // Base class shared among all OMF record types
     //=========================================================================
 
     class OmfRecord {
@@ -324,7 +326,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 1. Unknown / Arbitrary Record (Only class with public SetRecordType)
+    // 1. Unknown / arbitrary record (only class with public SetRecordType)
     //=========================================================================
 
     class OmfUnknownRecord final:
@@ -352,7 +354,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 2. Module Header Record (THEADR 0x80 / LHEADR 0x82)
+    // 2. Module header record (THEADR 0x80 / LHEADR 0x82)
     //=========================================================================
 
     class OmfHeaderRecord final:
@@ -383,7 +385,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 3. Comment Record (COMENT 0x88)
+    // 3. Comment record (COMENT 0x88)
     //=========================================================================
 
     class OmfComentRecord final:
@@ -423,7 +425,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 4. Module End Record (MODEND 0x8A / MODEND32 0x8B)
+    // 4. Module end record (MODEND 0x8A / MODEND32 0x8B)
     //=========================================================================
 
     class OmfModendRecord final:
@@ -472,7 +474,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 5. External Names Record (EXTDEF 0x8C, LEXTDEF 0xB4 / 0xB5)
+    // 5. External names record (EXTDEF 0x8C, LEXTDEF 0xB4 / 0xB5)
     //=========================================================================
 
     class OmfExtdefRecord final:
@@ -515,7 +517,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 6. COMDAT External Names Record (CEXTDEF 0xBC)
+    // 6. COMDAT external names record (CEXTDEF 0xBC)
     //=========================================================================
 
     class OmfCextdefRecord final:
@@ -549,7 +551,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 7. Type Definitions Record (TYPDEF 0x8E)
+    // 7. Type definitions record (TYPDEF 0x8E)
     //=========================================================================
 
     class OmfTypdefRecord final:
@@ -586,7 +588,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 8. Public Names Record (PUBDEF 0x90/0x91, LPUBDEF 0xB6/0xB7)
+    // 8. Public names record (PUBDEF 0x90/0x91, LPUBDEF 0xB6/0xB7)
     //=========================================================================
 
     class OmfPubdefRecord final:
@@ -643,7 +645,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 9. Local Symbols Record (LOCSYM 0x92 / LOCSYM32 0x93)
+    // 9. Local symbols record (LOCSYM 0x92 / LOCSYM32 0x93)
     //=========================================================================
 
     class OmfLocsymRecord final:
@@ -688,7 +690,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 10. Line Numbers Record (LINNUM 0x94 / LINNUM32 0x95)
+    // 10. Line numbers record (LINNUM 0x94 / LINNUM32 0x95)
     //=========================================================================
 
     class OmfLinnumRecord final:
@@ -732,7 +734,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 11. COMDAT Symbol Line Numbers Record (LINSYM 0xC4 / LINSYM32 0xC5)
+    // 11. COMDAT symbol line numbers record (LINSYM 0xC4 / LINSYM32 0xC5)
     //=========================================================================
 
     class OmfLinsymRecord final:
@@ -773,7 +775,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 12. List of Names Record (LNAMES 0x96 / LLNAMES 0xCA)
+    // 12. List of names record (LNAMES 0x96 / LLNAMES 0xCA)
     //=========================================================================
 
     class OmfLnamesRecord final:
@@ -807,7 +809,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 13. Segment Definition Record (SEGDEF 0x98 / SEGDEF32 0x99)
+    // 13. Segment definition record (SEGDEF 0x98 / SEGDEF32 0x99)
     //=========================================================================
 
     class OmfSegdefRecord final:
@@ -894,7 +896,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 14. Group Definition Record (GRPDEF 0x9A)
+    // 14. Group definition record (GRPDEF 0x9A)
     //=========================================================================
 
     class OmfGrpdefRecord final:
@@ -932,7 +934,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 15. Fixup Record (FIXUPP 0x9C / FIXUPP32 0x9D)
+    // 15. Fixup record (FIXUPP 0x9C / FIXUPP32 0x9D)
     //=========================================================================
 
     class OmfFixuppRecord final:
@@ -979,7 +981,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 16. Logical Enumerated Data Record (LEDATA 0xA0 / LEDATA32 0xA1)
+    // 16. Logical enumerated data record (LEDATA 0xA0 / LEDATA32 0xA1)
     //=========================================================================
 
     class OmfLedataRecord final:
@@ -1022,7 +1024,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 17. Logical Iterated Data Record (LIDATA 0xA2 / LIDATA32 0xA3)
+    // 17. Logical iterated data record (LIDATA 0xA2 / LIDATA32 0xA3)
     //=========================================================================
 
     class OmfLidataRecord final:
@@ -1067,7 +1069,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 18. Communal Names Record (COMDEF 0xB0 / LCOMDEF 0xB8)
+    // 18. Communal names record (COMDEF 0xB0 / LCOMDEF 0xB8)
     //=========================================================================
 
     class OmfComdefRecord final:
@@ -1116,7 +1118,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 19. Backpatch Record (BAKPAT 0xB2 / BAKPAT32 0xB3)
+    // 19. Backpatch record (BAKPAT 0xB2 / BAKPAT32 0xB3)
     //=========================================================================
 
     class OmfBakpatRecord final:
@@ -1159,7 +1161,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 20. Named Backpatch Record for COMDAT (NBKPAT 0xC8 / NBKPAT32 0xC9)
+    // 20. Named backpatch record for COMDAT (NBKPAT 0xC8 / NBKPAT32 0xC9)
     //=========================================================================
 
     class OmfNbkpatRecord final:
@@ -1199,7 +1201,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 21. Initialized Communal Data Record (COMDAT 0xC2 / COMDAT32 0xC3)
+    // 21. Initialized communal data record (COMDAT 0xC2 / COMDAT32 0xC3)
     //=========================================================================
 
     class OmfComdatRecord final:
@@ -1293,7 +1295,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 22. Alias Definition Record (ALIAS 0xC6)
+    // 22. Alias definition record (ALIAS 0xC6)
     //=========================================================================
 
     class OmfAliasRecord final:
@@ -1328,7 +1330,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 23. OMF Version & Vendor Extension Records (VERNUM 0xCC, VENDEXT 0xCE)
+    // 23. OMF version & vendor extension records (VERNUM 0xCC, VENDEXT 0xCE)
     //=========================================================================
 
     class OmfVernumRecord final:
@@ -1384,7 +1386,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 24. Intel OMF-86 Legacy Records (0x6E..0x7E, 0x84..0x86)
+    // 24. Intel OMF-86 legacy records (0x6E..0x7E, 0x84..0x86)
     //=========================================================================
 
     // Relocatable Module Header (RHEADR 0x6E)
@@ -1768,7 +1770,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // 25. Library Records (Intel OMF 0xA4..0xAA and MS-DOS .LIB 0xF0..0xF1)
+    // 25. Library records (Intel OMF 0xA4..0xAA and MS-DOS .LIB 0xF0..0xF1)
     //=========================================================================
 
     // Intel OMF Library Header (LIBHED 0xA4)
@@ -1962,7 +1964,7 @@ namespace Omf {
     };
 
     //=========================================================================
-    // Object Module & File Containers
+    // Object module & file containers
     //=========================================================================
 
     class OmfModule {
@@ -1998,7 +2000,8 @@ namespace Omf {
         // Returns the raw module name from THEADR, LHEADR, or RHEADR (if present)
         std::optional<std::string_view> GetModuleName( ) const noexcept;
 
-        // Serializes this single module as a standalone .obj file (without .lib page padding)
+        // Serializes this single module as a standalone .obj file (without .lib page padding).
+        // On Win32, outputStream must be opened in binary mode (std::ios::binary / _O_BINARY).
         std::vector<std::byte> SerializeToMemory( OmfSaveOptions const& options = { } ) const;
         void                   SaveToStream( std::ostream& outputStream, OmfSaveOptions const& options = { } ) const;
         void                   SaveToFile( std::filesystem::path const& filePath, OmfSaveOptions const& options = { } ) const;
@@ -2026,6 +2029,8 @@ namespace Omf {
 
     public:
 
+        // On Win32, stream arguments to LoadFromStream / SaveToStream must be in binary mode
+        // (std::ios::binary / _O_BINARY) to prevent text-mode CRLF and Ctrl-Z (0x1A) corruption.
         static OmfFile LoadFromFile( std::filesystem::path const& filePath, OmfLoadOptions const& options = { } );
         static OmfFile LoadFromStream( std::istream& inputStream, OmfLoadOptions const& options = { } );
         static OmfFile LoadFromMemory( std::span<std::byte const> const buffer, OmfLoadOptions const& options = { } );

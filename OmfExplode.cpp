@@ -1,15 +1,15 @@
 #include "OmfFile.h"
+#include "OmfCli.h"
 
-#include <cctype>
 #include <cstddef>
 
 #include <algorithm>
 #include <exception>
 #include <filesystem>
 #include <format>
-#include <iostream>
-#include <string_view>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -64,12 +64,12 @@ namespace {
             baseName = baseName.substr( 0, lastDot );
         }
 
-        // 3. Filter out illegal filename characters and apply case rule
+        // 3. Filter out illegal filename characters and apply case rule (pure ASCII)
         std::string cleanStem;
         cleanStem.reserve( baseName.size( ) );
-        for ( unsigned char const ch : baseName ) {
-            if ( std::isalnum( ch ) || ( ch == '_' ) || ( ch == '-' ) ) {
-                cleanStem.push_back( static_cast<char>( preserveCase ? ch : std::tolower( ch ) ) );
+        for ( char const ch : baseName ) {
+            if ( OmfCli::IsAsciiAlnum( ch ) || ( ch == '_' ) || ( ch == '-' ) ) {
+                cleanStem.push_back( preserveCase ? ch : OmfCli::ToLowerAscii( ch ) );
             } else if ( ( ch == ' ' ) || ( ch == '.' ) ) {
                 cleanStem.push_back( '_' );
             } else {
@@ -88,143 +88,208 @@ namespace {
         return cleanStem;
     }
 
-    void PrintUsage( char const* progName ) {
-        std::cerr << std::format(
+    void PrintUsage( std::string_view const progName ) {
+        OmfCli::WriteErr( std::format(
             "Usage:\n"
-            "  {} <input.lib> [output_dir] [--preserve-case] [--list-only]\n\n"
+            "  {} <input.lib> [output_dir] [options]\n\n"
             "Options:\n"
             "  output_dir       Directory to write extracted .obj files (default: current directory)\n"
+            "  --codepage=<cp>  OMF text code page for display (default: 437; e.g. 437, 850, 852, 858, 866, 1252, utf8)\n"
             "  --preserve-case  Keep original upper/lower case from THEADR instead of lowercasing\n"
             "  --list-only      List modules contained in the .lib without writing .obj files\n",
             progName
-        );
+        ) );
+    }
+
+    int RunMain( std::span<OmfCli::ArgChar const* const> const args ) {
+        std::string const progName { args.empty( ) ? std::string { "omfexplode" } : OmfCli::ArgToUtf8( args[0] ) };
+        if ( args.size( ) < 2u ) {
+            PrintUsage( progName );
+            return 1;
+        }
+
+        std::filesystem::path inputLibPath;
+        std::filesystem::path outputDir       { "." };
+        OmfCli::CodePage      codePage        { };
+        bool                  preserveCase    { };
+        bool                  listOnly        { };
+        std::size_t           positionalCount { };
+
+        auto const addPositional = [&]( OmfCli::ArgView const value ) -> bool {
+            if ( positionalCount == 0u ) {
+                inputLibPath = value;
+                ++positionalCount;
+                return true;
+            }
+            if ( positionalCount == 1u ) {
+                outputDir = value;
+                ++positionalCount;
+                return true;
+            }
+            OmfCli::WriteErr( std::format( "Error: Unexpected argument '{}'\n\n", OmfCli::ArgToUtf8( value ) ) );
+            PrintUsage( progName );
+            return false;
+        };
+
+        for ( std::size_t i { 1u }, argLimit { args.size( ) }; i < argLimit; ++i ) {
+            OmfCli::ArgView const rawArg { args[i] };
+            auto const            ascii  { OmfCli::TryToAscii( rawArg ) };
+            if ( !ascii.has_value( ) ) {
+                if ( !addPositional( rawArg ) ) {
+                    return 1;
+                }
+                continue;
+            }
+
+            std::string_view const arg { *ascii };
+            if ( arg == "--" ) {
+                for ( std::size_t j { i + 1u }; j < argLimit; ++j ) {
+                    if ( !addPositional( args[j] ) ) {
+                        return 1;
+                    }
+                }
+                break;
+            } else if ( auto const cpRes { OmfCli::ParseCodePageOption( arg, codePage ) }; cpRes == OmfCli::CodePageArgResult::Parsed ) {
+                continue;
+            } else if ( cpRes == OmfCli::CodePageArgResult::InvalidValue ) {
+                OmfCli::WriteErr( std::format( "Error: Invalid or unsupported code page in '{}'\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else if ( arg == "--preserve-case" ) {
+                preserveCase = true;
+            } else if ( arg == "--list-only" ) {
+                listOnly = true;
+            } else if ( OmfCli::IsHelpFlag( arg ) ) {
+                PrintUsage( progName );
+                return 0;
+            } else if ( arg.starts_with( '-' ) ) {
+                OmfCli::WriteErr( std::format( "Error: Unknown option '{}'\n\n", arg ) );
+                PrintUsage( progName );
+                return 1;
+            } else {
+                if ( !addPositional( rawArg ) ) {
+                    return 1;
+                }
+            }
+        }
+
+        if ( inputLibPath.empty( ) ) {
+            PrintUsage( progName );
+            return 1;
+        }
+
+        try {
+            Omf::OmfLoadOptions loadOptions { };
+            loadOptions.checksumValidation = Omf::ChecksumValidation::WarnCallback;
+            loadOptions.onChecksumWarning  = []( Omf::OmfChecksumWarning const& warning ) {
+                OmfCli::WriteErr( std::format(
+                    "Warning: Record #{} (type 0x{:02X}) at file offset 0x{:X} has invalid checksum (expected 0x{:02X}, got 0x{:02X})\n",
+                    warning.recordIndex,
+                    static_cast<unsigned>( warning.recordType ),
+                    warning.fileOffset,
+                    static_cast<unsigned>( warning.expectedChecksum ),
+                    static_cast<unsigned>( warning.actualChecksum )
+                ) );
+            };
+
+            Omf::OmfFile const libFile { Omf::OmfFile::LoadFromFile( inputLibPath, loadOptions ) };
+            auto const&        modules { libFile.GetModules( ) };
+
+            if ( modules.empty( ) ) {
+                OmfCli::WriteErr( std::format( "No object modules found in '{}'.\n", OmfCli::PathToUtf8( inputLibPath ) ) );
+                return 2;
+            }
+
+            // Optional: Print library header info if this is an MS-DOS .LIB (0xF0)
+            if ( !libFile.GetRecords( ).empty( ) ) {
+                if ( auto const* msHdr { libFile.GetRecords( ).front( )->As<Omf::OmfMsLibHeaderRecord>( ) }; msHdr ) {
+                    OmfCli::WriteOut( std::format(
+                        "Library: {} (Page Size: {} bytes, Modules: {})\n",
+                        OmfCli::PathToUtf8( inputLibPath ),
+                        msHdr->GetPageSize( ),
+                        modules.size( )
+                    ) );
+                }
+            }
+
+            if ( !listOnly ) {
+                std::filesystem::create_directories( outputDir );
+            }
+
+            std::unordered_map<std::string, std::size_t> usedStems;
+            std::size_t                                  moduleIndex { 1 };
+
+            for ( Omf::OmfModule const& module : modules ) {
+                std::string_view const rawName  { module.GetModuleName( ).value_or( "" )                   };
+                std::string      const baseStem { SanitizeModuleStem( rawName, moduleIndex, preserveCase ) };
+
+                // Disambiguate if multiple modules in the archive share the same stem
+                // (case-insensitively on Win32 so --preserve-case does not collide on NTFS/FAT)
+                std::string stemKey { baseStem };
+#if defined _WIN32
+                for ( char& ch : stemKey ) {
+                    ch = OmfCli::ToLowerAscii( ch );
+                }
+#endif
+                std::string       uniqueStem { baseStem             };
+                std::size_t const count      { ++usedStems[stemKey] };
+                if ( count > 1 ) {
+                    uniqueStem += std::format( "_{}", count );
+                }
+
+                std::filesystem::path const  outObjPath  { outputDir / ( uniqueStem + ".obj" )                                                    };
+                std::vector<std::byte> const objBytes    { module.SerializeToMemory( )                                                            };
+                std::string const            displayName { rawName.empty( ) ? std::string { "<unnamed>" } : OmfCli::DecodeOmfString( rawName, codePage ) };
+                std::string const            displayPath { OmfCli::PathToUtf8( outObjPath )                                                       };
+
+                OmfCli::WriteOut( std::format(
+                    "  [{:3}/{:3}] {} -> {} ({} bytes, {} records)\n",
+                    moduleIndex,
+                    modules.size( ),
+                    OmfCli::PadRightUtf8( displayName, 24u ),
+                    OmfCli::PadRightUtf8( displayPath, 20u ),
+                    objBytes.size( ),
+                    module.GetRecords( ).size( )
+                ) );
+
+                if ( !listOnly ) {
+                    module.SaveToFile( outObjPath );
+                }
+
+                ++moduleIndex;
+            }
+
+            if ( !listOnly ) {
+                OmfCli::WriteOut( std::format(
+                    "Successfully extracted {} object file(s) to '{}'.\n",
+                    modules.size( ),
+                    OmfCli::PathToUtf8( outputDir )
+                ) );
+            }
+
+            return 0;
+        } catch ( Omf::OmfParseException const& ex ) {
+            OmfCli::WriteErr( std::format(
+                "OMF parse error at offset 0x{:X} (record type 0x{:02X}): {}\n",
+                ex.GetFileOffset( ),
+                static_cast<unsigned>( ex.GetRecordType( ) ),
+                ex.what( )
+            ) );
+            return 3;
+        } catch ( std::exception const& ex ) {
+            OmfCli::WriteErr( std::format( "Error: {}\n", ex.what( ) ) );
+            return 4;
+        }
     }
 
 } // anonymous namespace
 
-int main( int argc, char* argv[] ) {
-    if ( argc < 2 ) {
-        PrintUsage( argv[0] );
-        return 1;
-    }
-
-    std::filesystem::path inputLibPath;
-    std::filesystem::path outputDir       { "." };
-    bool                  preserveCase    { };
-    bool                  listOnly        { };
-    std::size_t           positionalCount { };
-
-    for ( int i { 1 }; i < argc; ++i ) {
-        std::string_view const arg { argv[i] };
-        if ( arg == "--preserve-case" ) {
-            preserveCase = true;
-        } else if ( arg == "--list-only" ) {
-            listOnly = true;
-        } else if ( ( arg == "--help" ) || ( arg == "-h" ) || ( arg == "/h" ) || ( arg == "/?" ) ) {
-            PrintUsage( argv[0] );
-            return 0;
-        } else if ( positionalCount == 0 ) {
-            inputLibPath = arg;
-            ++positionalCount;
-        } else if ( positionalCount == 1 ) {
-            outputDir = arg;
-            ++positionalCount;
-        } else {
-            std::cerr << std::format( "Error: Unexpected argument '{}'\n\n", arg );
-            PrintUsage( argv[0] );
-            return 1;
-        }
-    }
-
-    if ( inputLibPath.empty( ) ) {
-        PrintUsage( argv[0] );
-        return 1;
-    }
-
-    try {
-        Omf::OmfLoadOptions loadOptions { };
-        loadOptions.checksumValidation = Omf::ChecksumValidation::WarnCallback;
-        loadOptions.onChecksumWarning  = []( Omf::OmfChecksumWarning const& warning ) {
-            std::cerr << std::format(
-                "Warning: Record #{} (type 0x{:02X}) at file offset 0x{:X} has invalid checksum (expected 0x{:02X}, got 0x{:02X})\n",
-                warning.recordIndex,
-                static_cast<unsigned>( warning.recordType ),
-                warning.fileOffset,
-                static_cast<unsigned>( warning.expectedChecksum ),
-                static_cast<unsigned>( warning.actualChecksum )
-            );
-        };
-
-        Omf::OmfFile const libFile { Omf::OmfFile::LoadFromFile( inputLibPath, loadOptions ) };
-        auto const&        modules { libFile.GetModules( ) };
-
-        if ( modules.empty( ) ) {
-            std::cerr << std::format( "No object modules found in '{}'.\n", inputLibPath.string( ) );
-            return 2;
-        }
-
-        // Optional: Print library header info if this is an MS-DOS .LIB (0xF0)
-        if ( !libFile.GetRecords( ).empty( ) ) {
-            if ( auto const* msHdr { libFile.GetRecords( ).front( )->As<Omf::OmfMsLibHeaderRecord>( ) }; msHdr ) {
-                std::cout << std::format( "Library: {} (Page Size: {} bytes, Modules: {})\n", inputLibPath.string( ), msHdr->GetPageSize( ), modules.size( ) );
-            }
-        }
-
-        if ( !listOnly ) {
-            std::filesystem::create_directories( outputDir );
-        }
-
-        std::unordered_map<std::string, std::size_t> usedStems;
-        std::size_t                                  moduleIndex { 1 };
-
-        for ( Omf::OmfModule const& module : modules ) {
-            std::string_view const rawName  { module.GetModuleName( ).value_or( "" )                   };
-            std::string      const baseStem { SanitizeModuleStem( rawName, moduleIndex, preserveCase ) };
-
-            // Disambiguate if multiple modules in the archive share the same stem
-            // (case-insensitively on Win32 so --preserve-case does not collide on NTFS/FAT)
-            std::string stemKey { baseStem };
 #if defined _WIN32
-            for ( char& ch : stemKey ) {
-                ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch ) ) );
-            }
-#endif
-            std::string       uniqueStem { baseStem             };
-            std::size_t const count      { ++usedStems[stemKey] };
-            if ( count > 1 ) {
-                uniqueStem += std::format( "_{}", count );
-            }
-
-            std::filesystem::path const  outObjPath { outputDir / ( uniqueStem + ".obj" ) };
-            std::vector<std::byte> const objBytes   { module.SerializeToMemory( )         };
-
-            std::cout << std::format(
-                "  [{:3}/{:3}] {:<24} -> {:<20} ({} bytes, {} records)\n",
-                moduleIndex,
-                modules.size( ),
-                rawName.empty( ) ? "<unnamed>" : rawName,
-                outObjPath.string( ),
-                objBytes.size( ),
-                module.GetRecords( ).size( )
-            );
-
-            if ( !listOnly ) {
-                module.SaveToFile( outObjPath );
-            }
-
-            ++moduleIndex;
-        }
-
-        if ( !listOnly ) {
-            std::cout << std::format( "Successfully extracted {} object file(s) to '{}'.\n", modules.size( ), outputDir.string( ) );
-        }
-
-        return 0;
-    } catch ( Omf::OmfParseException const& ex ) {
-        std::cerr << std::format( "OMF parse error at offset 0x{:X} (record type 0x{:02X}): {}\n", ex.GetFileOffset( ), static_cast<unsigned>( ex.GetRecordType( ) ), ex.what( ) );
-        return 3;
-    } catch ( std::exception const& ex ) {
-        std::cerr << std::format( "Error: {}\n", ex.what( ) );
-        return 4;
-    }
+int wmain( int argc, wchar_t* argv[] ) {
+    return RunMain( { argv, static_cast<std::size_t>( argc ) } );
 }
+#else
+int main( int argc, char* argv[] ) {
+    return RunMain( { argv, static_cast<std::size_t>( argc ) } );
+}
+#endif
