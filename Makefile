@@ -58,7 +58,7 @@ LDFLAGS  := $(LDFLAGS_BASE) $(LDFLAGS_BUILD) $(SAN_FLAGS) $(LDFLAGS)
 
 # --- 4. Targets & object files ---
 SOVERSION   = 1
-VERSION     = 1.0.0
+VERSION     = 1.1.1
 
 LIB_STATIC  = $(BUILD_LIBDIR)/libomf.a
 LIB_SHARED  = $(BUILD_LIBDIR)/libomf.so.$(VERSION)
