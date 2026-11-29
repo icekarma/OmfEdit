@@ -1,3 +1,10 @@
+libomf (1.1.1-1) testing; urgency=medium
+
+  * New upstream version.
+  * More under-the-hood changes.
+
+ -- Ice Karma <icekarma@zive.ca>  Sun, 29 Nov 2026 11:04:33 -0700
+
 libomf (1.1.0-1) testing; urgency=medium
 
   * New upstream version.
