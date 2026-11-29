@@ -3,9 +3,17 @@
     <Platform Name="Win32" />
     <Platform Name="x64" />
   </Configurations>
-  <Project Path="OmfLib.vcxproj" Id="a4b7c2d1-8e3f-4b5a-9c1d-2e6f7a8b9c0d" />
+  <Folder Name="/Solution Items/">
+    <File Path="GEMINI.md" />
+    <File Path="libomf.pc.in" />
+    <File Path="LICENSE.txt" />
+    <File Path="Makefile" />
+    <File Path="README.md" />
+    <File Path="win32.manifest" />
+  </Folder>
   <Project Path="OmfCatalog.vcxproj" Id="b5c8d3e2-9f4a-4c6b-ad2e-3f7a8b9c0d1e" />
   <Project Path="OmfDump.vcxproj" Id="c6d9e4f3-a05b-4d7c-be3f-4a8b9c0d1e2f" />
   <Project Path="OmfExplode.vcxproj" Id="d7e0f5a4-b16c-4e8d-cf4a-5b9c0d1e2f3a" />
+  <Project Path="OmfLib.vcxproj" Id="a4b7c2d1-8e3f-4b5a-9c1d-2e6f7a8b9c0d" />
   <Project Path="OmfRename.vcxproj" Id="e8f1a6b5-c27d-4f9e-d05b-6c0d1e2f3a4b" />
 </Solution>
