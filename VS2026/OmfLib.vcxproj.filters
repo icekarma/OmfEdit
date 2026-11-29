@@ -11,21 +11,21 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="OmfDemangle.h">
+    <ClInclude Include="..\include\omf\OmfDemangle.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="OmfFile.h">
+    <ClInclude Include="..\include\omf\Omf.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="OmfCli.h">
+    <ClInclude Include="..\include\omf\OmfCli.h">
       <Filter>Header Files</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="OmfDemangle.cpp">
+    <ClCompile Include="..\src\OmfDemangle.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="OmfFile.cpp">
+    <ClCompile Include="..\src\OmfFile.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

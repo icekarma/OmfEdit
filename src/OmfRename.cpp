@@ -1,4 +1,4 @@
-#include "OmfFile.h"
+#include <omf/Omf.h>
 #include "OmfCli.h"
 
 #include <cstddef>

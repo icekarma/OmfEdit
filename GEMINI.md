@@ -156,11 +156,19 @@ Do **not** use `snake_case` for project identifiers (only when interfacing with 
   }
   ```
 * **`#include` grouping and order:**
-  1. Corresponding / local project headers (`"OmfFile.h"`, `"OmfDemangle.h"`)
-  2. Blank line
-  3. C standard library headers in C++ form (`<cctype>`, `<cstddef>`, `<cstdint>`, `<cstring>`), sorted alphabetically
-  4. Blank line
-  5. C++ standard library headers (`<algorithm>`, `<filesystem>`, `<format>`, ...), sorted alphabetically
+  1. The header file corresponding to a `.cpp` file should be the first `#include` in that `.cpp` file.
+  2. Local project headers (`<omf/Omf.h>`, `<omf/OmfDemangle.h>`)
+  3. Blank line
+  4. C runtime library headers that do not have a C++ form; POSIX headers (`<assert.h>`, `<errno.h>`, `<stdio.h>`, `<stdlib.h>`), sorted alphabetically
+  5. Blank line
+  6. C standard library headers in C++ form (`<cctype>`, `<cstddef>`, `<cstdint>`, `<cstring>`), sorted alphabetically
+  7. Blank line
+  8. C++ standard library headers (`<algorithm>`, `<filesystem>`, `<format>`, ...), sorted alphabetically
+  9. Blank line
+ 10. MFC / ATL headers (`<afx.h>`, `<atlbase.h>`, `<atlstr.h>`), sorted alphabetically (if using MFC or ATL)
+ 11. Blank line
+ 12. Windows headers (`<windows.h>`, `<winnt.h>`, `<dbghelp.h>`), sorted alphabetically (if not using MFC or ATL)
+ 13. Blank line
 
 ---
 
@@ -177,4 +185,4 @@ Do **not** use `snake_case` for project identifiers (only when interfacing with 
   * Intermediate objects in `obj/`, libraries in `lib/`, executables in `bin/`.
   * Visual Studio 2026 uses `.slnx` solutions, `v145` platform toolset (`VCProjectVersion` `18.0`), `/W4`, `/permissive-`, `/utf-8`, `/Zc:__cplusplus`.
   * Prefer static libraries (`.lib`) over DLLs on Win32 for C++ libraries exposing STL types in their public headers.
-  * Embed `utf8.manifest` (`<activeCodePage>UTF-8</activeCodePage>`) in Win32 console tools using narrow `main( int argc, char* argv[] )`.
+  * Embed `win32.manifest` (`<longPathAware>`).

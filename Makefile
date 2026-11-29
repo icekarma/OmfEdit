@@ -18,6 +18,8 @@ MANDIR     ?= $(PREFIX)/share/man
 INCLUDEDIR ?= $(PREFIX)/include
 
 # --- Local build directories ---
+SRC_DIR      = src
+INC_DIR      = include
 BUILD_OBJDIR = obj
 BUILD_LIBDIR = lib
 BUILD_BINDIR = bin
@@ -29,7 +31,7 @@ ORIG_TAR          = ../$(DEB_SOURCE)_$(DEB_UPSTREAM_VER).orig.tar.xz
 DEB_BUILD_FLAGS  ?= -F --no-sign
 
 # --- 1. Base compiler & archiver flags ---
-CXXFLAGS_BASE = -std=gnu++20 -Wall -Wextra -fPIC -MMD -MP
+CXXFLAGS_BASE = -std=gnu++20 -Wall -Wextra -fPIC -MMD -MP -I$(INC_DIR)
 LDFLAGS_BASE  =
 ARFLAGS       = rcs
 
@@ -63,7 +65,7 @@ LIB_SHARED  = $(BUILD_LIBDIR)/libomf.so.$(VERSION)
 LIB_TARGETS = $(LIB_STATIC) $(LIB_SHARED)
 LIB_OBJS    = $(BUILD_OBJDIR)/OmfFile.o $(BUILD_OBJDIR)/OmfDemangle.o
 
-HEADERS     = OmfFile.h OmfDemangle.h
+HEADERS     = $(INC_DIR)/omf/Omf.h $(INC_DIR)/omf/OmfDemangle.h
 
 MAN1_PAGES  = man/omfcatalog.1 man/omfdump.1 man/omfexplode.1 man/omfrename.1
 
@@ -104,7 +106,7 @@ $(BUILD_BINDIR)/omfexplode: $(BUILD_OBJDIR)/OmfExplode.o $(LIB_SHARED) | $(BUILD
 $(BUILD_BINDIR)/omfrename: $(BUILD_OBJDIR)/OmfRename.o $(LIB_SHARED) | $(BUILD_BINDIR)
 	$(CXX) $(LDFLAGS) -o $@ $< -L$(BUILD_LIBDIR) -lomf
 
-$(BUILD_OBJDIR)/%.o: %.cpp | $(BUILD_OBJDIR)
+$(BUILD_OBJDIR)/%.o: $(SRC_DIR)/%.cpp | $(BUILD_OBJDIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c -o $@ $<
 
 # --- 6. Install & clean rules ---

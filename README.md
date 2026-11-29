@@ -1,6 +1,6 @@
 # libomf: Modern C++20 16-Bit OMF (`.obj` / `.lib`) Manipulation Library
 
-`libomf` is a modern C++20 library (`OmfFile.h`, `OmfFile.cpp`, `OmfDemangle.h`, `OmfDemangle.cpp`) and command-line toolset (`omfcatalog`, `omfdump`, `omfexplode`, `omfrename`) for parsing, inspecting, modifying in memory, and generating 16-bit (and 32-bit extended) Relocatable Object Module Format (OMF-86 / TIS v1.1) `.obj` and `.lib` files.
+`libomf` is a modern C++20 library (`include/omf/Omf.h`) and command-line toolset (`omfcatalog`, `omfdump`, `omfexplode`, `omfrename`) for parsing, inspecting, modifying in memory, and generating 16-bit (and 32-bit extended) Relocatable Object Module Format (OMF-86 / TIS v1.1) `.obj` and `.lib` files.
 
 Unlike existing object file utilities that only support disassembling 16-bit OMF files, `libomf` provides a complete, mutable in-memory object model capable of **transparent byte-for-byte round-tripping** as well as structural edits such as symbol renaming across public, external, communal, and `COMDAT` records.
 
@@ -20,16 +20,16 @@ Unlike existing object file utilities that only support disassembling 16-bit OMF
 ## Project Layout & Building
 
 ### Source Files & Build Directories
-- **`OmfFile.h`:** Public C++20 API declarations, record type enumerations, strongly-typed 1-based OMF indices, exception hierarchy, and all 41 `OmfRecord`-derived classes.
-- **`OmfFile.cpp`:** Complete implementation of `OmfBinaryReader`, `OmfBinaryWriter`, record parsers/serializers, `OmfModule`, and `OmfFile`.
-- **`OmfDemangle.h` / `OmfDemangle.cpp`:** C++ symbol demangler for Microsoft C/C++, Borland C++, and OpenWatcom C++.
-- **`OmfCli.h`:** Shared internal header for the command-line utilities (`wmain`/`main` argument handling, console-aware output, Win32 wildcard expansion, and `--codepage` conversion).
-- **`OmfCatalog.cpp`:** Command-line utility (`omfcatalog`) to catalog and cross-reference defined and unresolved external symbols across `.lib` and `.obj` files.
-- **`OmfDump.cpp`:** Command-line utility (`omfdump`) to inspect and dump OMF records.
-- **`OmfExplode.cpp`:** Command-line utility (`omfexplode`) to list or extract all `.obj` modules from an MS-DOS `.lib` static library.
-- **`OmfRename.cpp`:** Command-line utility (`omfrename`) for renaming symbols in `.obj` and `.lib` files.
+- **`include/omf/Omf.h`:** Public C++20 API declarations, record type enumerations, strongly-typed 1-based OMF indices, exception hierarchy, and all 41 `OmfRecord`-derived classes.
+- **`src/OmfFile.cpp`:** Complete implementation of `OmfBinaryReader`, `OmfBinaryWriter`, record parsers/serializers, `OmfModule`, and `OmfFile`.
+- **`include/omf/OmfDemangle.h` / `src/OmfDemangle.cpp`:** C++ symbol demangler for Microsoft C/C++, Borland C++, and OpenWatcom C++.
+- **`include/omf/OmfCli.h`:** Shared internal header for the command-line utilities (`wmain`/`main` argument handling, console-aware output, Win32 wildcard expansion, and `--codepage` conversion).
+- **`src/OmfCatalog.cpp`:** Command-line utility (`omfcatalog`) to catalog and cross-reference defined and unresolved external symbols across `.lib` and `.obj` files.
+- **`src/OmfDump.cpp`:** Command-line utility (`omfdump`) to inspect and dump OMF records.
+- **`src/OmfExplode.cpp`:** Command-line utility (`omfexplode`) to list or extract all `.obj` modules from an MS-DOS `.lib` static library.
+- **`src/OmfRename.cpp`:** Command-line utility (`omfrename`) for renaming symbols in `.obj` and `.lib` files.
 - **`Makefile`:** GNU Make build system for Unix generating intermediate objects in `obj/`, static and shared libraries in `lib/` (`lib/libomf.a`, `lib/libomf.so`), and executables in `bin/`.
-- **`libomf.slnx` / `*.vcxproj` / `win32.manifest`:** Visual Studio 2026 (`v145`) solution and project files for Windows (`Win32` and `x64`, `Debug` and `Release`), producing static library `lib\<Platform>\<Configuration>\omf.lib` and executables in `bin\<Platform>\<Configuration>\` with `<longPathAware>` enabled.
+- **`VS2026/` (`libomf.slnx`, `*.vcxproj`, `win32.manifest`):** Visual Studio 2026 (`v145`) solution and project files for Windows (`Win32` and `x64`, `Debug` and `Release`), producing static library `lib\<Platform>\<Configuration>\omf.lib` and executables in `bin\<Platform>\<Configuration>\` with `<longPathAware>` enabled.
 
 ### Building on Unix (GNU Make)
 ~~~sh
@@ -48,10 +48,10 @@ Build options:
 - **`PREFIX` / `DESTDIR`:** Installation prefix (default `/usr/local`) and staging root for `make install`.
 
 ### Building on Windows (Visual Studio / MSBuild)
-Open `libomf.slnx` in Visual Studio 2026 (`v145` toolset), or build from a Developer Command Prompt with MSBuild:
+Open `VS2026\libomf.slnx` in Visual Studio 2026 (`v145` toolset), or build from a Developer Command Prompt with MSBuild:
 ~~~cmd
-msbuild libomf.slnx /m /p:Configuration=Release /p:Platform=x64
-msbuild libomf.slnx /m /p:Configuration=Release /p:Platform=Win32
+msbuild VS2026\libomf.slnx /m /p:Configuration=Release /p:Platform=x64
+msbuild VS2026\libomf.slnx /m /p:Configuration=Release /p:Platform=Win32
 ~~~
 
 Outputs are placed in `lib\<Platform>\<Configuration>\omf.lib` and `bin\<Platform>\<Configuration>\*.exe`.
@@ -142,7 +142,7 @@ Dumps the record structure, resolved indices, and contents of 16-bit and 32-bit 
 
 ### 1. Loading, Modifying, and Saving an `.obj` File
 ~~~cpp
-#include "OmfFile.h"
+#include <omf/Omf.h>
 #include <iostream>
 
 int main( ) {
@@ -211,7 +211,7 @@ module.AddRecord( std::move( customRec ) );
 ~~~
 
 ### 5. Demangling C++ Symbols (`OmfDemangle.h`)
-`OmfFile.h` includes `OmfDemangle.h`, which provides `Omf::DemangleSymbol( )` and `Omf::DemangleSymbolDetailed( )`:
+`Omf.h` includes `OmfDemangle.h`, which provides `Omf::DemangleSymbol( )` and `Omf::DemangleSymbolDetailed( )`:
 
 ~~~cpp
 std::string const readable = Omf::DemangleSymbol( "?foo@@YAXXZ", Omf::DemangleStyle::Auto );
