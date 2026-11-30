@@ -129,12 +129,10 @@ install: all
 	chmod 644 $(DESTDIR)$(LIBDIR)/pkgconfig/libomf.pc
 
 clean:
-	rm -f $(BUILD_OBJDIR)/*.o $(BUILD_OBJDIR)/*.d
-	rm -f $(BUILD_LIBDIR)/*.a $(BUILD_LIBDIR)/*.so $(BUILD_LIBDIR)/*.so.*
-	rm -f $(BIN_TARGETS)
-	@if [ -d $(BUILD_OBJDIR) ]; then rmdir --ignore-fail-on-non-empty $(BUILD_OBJDIR) 2>/dev/null || rmdir $(BUILD_OBJDIR) 2>/dev/null || true; fi
-	@if [ -d $(BUILD_LIBDIR) ]; then rmdir --ignore-fail-on-non-empty $(BUILD_LIBDIR) 2>/dev/null || rmdir $(BUILD_LIBDIR) 2>/dev/null || true; fi
-	@if [ -d $(BUILD_BINDIR) ]; then rmdir --ignore-fail-on-non-empty $(BUILD_BINDIR) 2>/dev/null || rmdir $(BUILD_BINDIR) 2>/dev/null || true; fi
+	rm -f $(BUILD_OBJDIR)/*.o $(BUILD_OBJDIR)/*.d 2>/dev/null || true
+	rm -f $(BUILD_LIBDIR)/*.a $(BUILD_LIBDIR)/*.so $(BUILD_LIBDIR)/*.so.* 2>/dev/null || true
+	rm -f $(BIN_TARGETS) 2>/dev/null || true
+	rmdir $(BUILD_OBJDIR) $(BUILD_LIBDIR) $(BUILD_BINDIR) 2>/dev/null || true
 
 # --- 7. Debian packaging rules ---
 
