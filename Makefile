@@ -93,7 +93,7 @@ endif
 
 # --- 4. Targets & object files ---
 SOVERSION   = 1
-VERSION     = 1.1.1
+VERSION     = 1.1.2
 
 LIB_STATIC  = $(BUILD_LIBDIR)/libomf.a
 LIB_SHARED  = $(BUILD_LIBDIR)/libomf.so.$(VERSION)
