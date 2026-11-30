@@ -76,8 +76,8 @@
   <PropertyGroup Label="UserMacros" />
 
   <PropertyGroup>
-    <OutDir>$(SolutionDir)..\bin\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>$(SolutionDir)..\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <OutDir>$(SolutionDir)bin\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(SolutionDir)obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <TargetName>omfcatalog</TargetName>
   </PropertyGroup>
 
@@ -160,11 +160,6 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
-
-  <ItemGroup>
-    <ClInclude Include="..\include\omf\OmfCli.h" />
-  </ItemGroup>
-
   <ItemGroup>
     <ClCompile Include="..\src\OmfCatalog.cpp" />
   </ItemGroup>
@@ -174,11 +169,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="OmfLib.vcxproj">
+    <ProjectReference Include="LibOmf.vcxproj">
       <Project>{A4B7C2D1-8E3F-4B5A-9C1D-2E6F7A8B9C0D}</Project>
     </ProjectReference>
   </ItemGroup>
-
+  <ItemGroup>
+    <ClInclude Include="..\src\OmfCli.h" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
 </Project>
