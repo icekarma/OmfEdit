@@ -181,6 +181,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\src\OmfCatalog.cpp" />
+    <ClCompile Include="..\src\OmfCli.cpp" />
   </ItemGroup>
   <ItemGroup>
     <Manifest Include="win32.manifest" />

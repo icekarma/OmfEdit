@@ -191,6 +191,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="..\src\OmfCli.cpp" />
     <ClCompile Include="..\src\OmfDump.cpp" />
   </ItemGroup>
 

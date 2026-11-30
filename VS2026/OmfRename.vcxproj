@@ -180,6 +180,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="..\src\OmfCli.cpp" />
     <ClCompile Include="..\src\OmfRename.cpp" />
   </ItemGroup>
   <ItemGroup>
