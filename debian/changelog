@@ -1,3 +1,15 @@
+libomf (1.1.2-1) testing; urgency=medium
+
+  * New upstream version.
+  * Source refactoring: Most code moved from OmfCli.h into new file
+    OmfCli.cpp, which is linked into the four CLI tools.
+  * Build changes: Support precompiled headers with GCC and CLANG; use
+    `make PCH=0` to disable.
+  * Build changes: Track active build configuration and remove stale
+    files when it changes.
+
+ -- Ice Karma <icekarma@zive.ca>  Mon, 30 Nov 2026 11:55:39 -0700
+
 libomf (1.1.1-1) testing; urgency=medium
 
   * New upstream version.
