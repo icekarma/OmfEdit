@@ -1,0 +1,9 @@
+#compdef omfdump
+
+_arguments -S \
+    '--demangle=-[Demangle C++ symbol names]::compiler:((msc\:"Microsoft C++" bc\:"Borland C++" ow\:"OpenWatcom"))' \
+    '--codepage=[OMF text code page for display]:code page:(437 850 852 858 866 1252 utf8)' \
+    '--raw[Hex-dump the raw interior payload bytes of every record]' \
+    '--expand-lidata[Expand repeating LIDATA blocks and hex-dump the expanded bytes]' \
+    '--summary[Print only the 1-line header summary for each record]' \
+    '*:OMF file:_files -g "(#i)*.(obj|lib)"'

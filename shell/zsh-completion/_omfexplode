@@ -1,0 +1,8 @@
+#compdef omfexplode
+
+_arguments -S \
+    '--codepage=[OMF text code page for display]:code page:(437 850 852 858 866 1252 utf8)' \
+    '--preserve-case[Keep original upper/lower case from THEADR instead of lowercasing]' \
+    '--list-only[List modules contained in the .lib without writing .obj files]' \
+    '1:OMF library:_files -g "(#i)*.lib"' \
+    '2:output directory:_files -/'

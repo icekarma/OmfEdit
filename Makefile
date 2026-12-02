@@ -17,6 +17,7 @@ BINDIR     ?= $(PREFIX)/bin
 LIBDIR     ?= $(PREFIX)/lib
 MANDIR     ?= $(PREFIX)/share/man
 INCLUDEDIR ?= $(PREFIX)/include
+ZSHCOMPDIR ?= $(PREFIX)/share/zsh/site-functions
 
 # --- Local build directories ---
 SRC_DIR      = src
@@ -109,6 +110,8 @@ BIN_TARGETS = $(BUILD_BINDIR)/omfcatalog $(BUILD_BINDIR)/omfdump $(BUILD_BINDIR)
 ALL_OBJS    = $(LIB_OBJS) $(CLI_OBJ) $(BUILD_OBJDIR)/OmfCatalog.o $(BUILD_OBJDIR)/OmfDump.o $(BUILD_OBJDIR)/OmfExplode.o $(BUILD_OBJDIR)/OmfRename.o
 DEPS        = $(ALL_OBJS:.o=.d) $(PCH_DEP)
 
+ZSH_COMPS  := shell/zsh-completion/_omfcatalog shell/zsh-completion/_omfdump shell/zsh-completion/_omfexplode shell/zsh-completion/_omfrename
+
 # --- 5. Build rules ---
 all: info dirs $(LIB_TARGETS) $(BIN_TARGETS)
 
@@ -167,6 +170,8 @@ install: all
 	$(INSTALL) -d $(DESTDIR)$(MANDIR)/man1
 	$(INSTALL) -m 644 $(MAN1_PAGES) $(DESTDIR)$(MANDIR)/man1/
 	$(INSTALL) -m 755 $(BIN_TARGETS) $(DESTDIR)$(BINDIR)/
+	$(INSTALL) -d $(DESTDIR)$(ZSHCOMPDIR)
+	$(INSTALL) -m 644 $(ZSH_COMPS) $(DESTDIR)$(ZSHCOMPDIR)/
 	sed -e 's|@LIBDIR@|$(LIBDIR)|g' \
 	    -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|g' \
 	    -e 's|@VERSION@|$(VERSION)|g' \

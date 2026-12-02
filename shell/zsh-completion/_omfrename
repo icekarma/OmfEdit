@@ -1,0 +1,9 @@
+#compdef omfrename
+
+_arguments -S \
+    '--demangle=-[Demangle C++ symbol names in status output]::compiler:((msc\:"Microsoft C++" bc\:"Borland C++" ow\:"OpenWatcom"))' \
+    '--codepage=[OMF text code page for symbol arguments and output]:code page:(437 850 852 858 866 1252 utf8)' \
+    '1:input OMF object:_files -g "(#i)*.obj"' \
+    '2:output OMF object:_files -g "(#i)*.obj"' \
+    '3:old symbol name:' \
+    '4:new symbol name:'

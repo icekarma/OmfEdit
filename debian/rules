@@ -9,4 +9,5 @@ override_dh_auto_install:
 	$(MAKE) install \
 		DESTDIR=$(CURDIR)/debian/tmp \
 		PREFIX=/usr \
-		LIBDIR=/usr/lib/$(DEB_HOST_MULTIARCH)
+		LIBDIR=/usr/lib/$(DEB_HOST_MULTIARCH) \
+		ZSHCOMPDIR=/usr/share/zsh/vendor-completions

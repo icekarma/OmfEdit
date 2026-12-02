@@ -1,2 +1,6 @@
 usr/bin/
 usr/share/man/man1/
+usr/share/zsh/vendor-completions/_omfcatalog
+usr/share/zsh/vendor-completions/_omfdump
+usr/share/zsh/vendor-completions/_omfexplode
+usr/share/zsh/vendor-completions/_omfrename

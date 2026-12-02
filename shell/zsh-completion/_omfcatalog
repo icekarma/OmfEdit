@@ -1,0 +1,8 @@
+#compdef omfcatalog
+
+_arguments -S \
+    '--demangle=-[Demangle C++ symbol names]::compiler:((msc\:"Microsoft C++" bc\:"Borland C++" ow\:"OpenWatcom"))' \
+    '--codepage=[OMF text code page for display]:code page:(437 850 852 858 866 1252 utf8)' \
+    '--exclude-locals[Exclude module-local symbols (LPUBDEF, LEXTDEF, LCOMDEF, local COMDAT)]' \
+    '--show-unreferenced-externs[Include EXTDEF/LEXTDEF/CEXTDEF symbols not referenced by any FIXUPP]' \
+    '*:OMF file:_files -g "(#i)*.(lib|obj)"'
