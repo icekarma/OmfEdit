@@ -11,13 +11,14 @@ SAN     ?= 0
 PCH     ?= 1
 
 # --- Installation directories ---
-DESTDIR    ?=
-PREFIX     ?= /usr/local
-BINDIR     ?= $(PREFIX)/bin
-LIBDIR     ?= $(PREFIX)/lib
-MANDIR     ?= $(PREFIX)/share/man
-INCLUDEDIR ?= $(PREFIX)/include
-ZSHCOMPDIR ?= $(PREFIX)/share/zsh/site-functions
+DESTDIR     ?=
+PREFIX      ?= /usr/local
+BINDIR      ?= $(PREFIX)/bin
+LIBDIR      ?= $(PREFIX)/lib
+MANDIR      ?= $(PREFIX)/share/man
+INCLUDEDIR  ?= $(PREFIX)/include
+ZSHCOMPDIR  ?= $(PREFIX)/share/zsh/site-functions
+BASHCOMPDIR ?= $(PREFIX)/share/bash-completion/completions
 
 # --- Local build directories ---
 SRC_DIR      = src
@@ -111,6 +112,7 @@ ALL_OBJS    = $(LIB_OBJS) $(CLI_OBJ) $(BUILD_OBJDIR)/OmfCatalog.o $(BUILD_OBJDIR
 DEPS        = $(ALL_OBJS:.o=.d) $(PCH_DEP)
 
 ZSH_COMPS  := shell/zsh-completion/_omfcatalog shell/zsh-completion/_omfdump shell/zsh-completion/_omfexplode shell/zsh-completion/_omfrename
+BASH_COMPS := shell/bash-completion/omfcatalog shell/bash-completion/omfdump shell/bash-completion/omfexplode shell/bash-completion/omfrename
 
 # --- 5. Build rules ---
 all: info dirs $(LIB_TARGETS) $(BIN_TARGETS)
@@ -172,6 +174,8 @@ install: all
 	$(INSTALL) -m 755 $(BIN_TARGETS) $(DESTDIR)$(BINDIR)/
 	$(INSTALL) -d $(DESTDIR)$(ZSHCOMPDIR)
 	$(INSTALL) -m 644 $(ZSH_COMPS) $(DESTDIR)$(ZSHCOMPDIR)/
+	$(INSTALL) -d $(DESTDIR)$(BASHCOMPDIR)
+	$(INSTALL) -m 644 $(BASH_COMPS) $(DESTDIR)$(BASHCOMPDIR)/
 	sed -e 's|@LIBDIR@|$(LIBDIR)|g' \
 	    -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|g' \
 	    -e 's|@VERSION@|$(VERSION)|g' \

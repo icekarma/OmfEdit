@@ -1,0 +1,28 @@
+# bash completion for omfcatalog
+
+_omfcatalog() {
+    local cur prev words cword split
+    _init_completion -s || return
+
+    case "$prev" in
+        --demangle)
+            COMPREPLY=( $(compgen -W 'msc bc ow' -- "$cur") )
+            return
+            ;;
+        --codepage)
+            COMPREPLY=( $(compgen -W '437 850 852 858 866 1252 utf8' -- "$cur") )
+            return
+            ;;
+    esac
+
+    $split && return
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W '--demangle --demangle= --codepage= --exclude-locals --show-unreferenced-externs' -- "$cur") )
+        [[ ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == *= ]] && compopt -o nospace
+        return
+    fi
+
+    _filedir '@(lib|obj|LIB|OBJ)'
+} &&
+complete -F _omfcatalog omfcatalog

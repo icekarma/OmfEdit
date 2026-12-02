@@ -1,0 +1,31 @@
+# bash completion for omfexplode
+
+_omfexplode() {
+    local cur prev words cword split
+    _init_completion -s || return
+
+    if [[ "$prev" == --codepage ]]; then
+        COMPREPLY=( $(compgen -W '437 850 852 858 866 1252 utf8' -- "$cur") )
+        return
+    fi
+
+    $split && return
+
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=( $(compgen -W '--codepage= --preserve-case --list-only' -- "$cur") )
+        [[ ${#COMPREPLY[@]} -eq 1 && ${COMPREPLY[0]} == *= ]] && compopt -o nospace
+        return
+    fi
+
+    # Count non-option positional arguments before cursor
+    local i pos=0
+    for (( i = 1; i < cword; i++ )); do
+        [[ ${words[i]} != -* ]] && (( pos++ ))
+    done
+
+    case $pos in
+        0) _filedir '@(lib|LIB)' ;;
+        1) _filedir -d ;;
+    esac
+} &&
+complete -F _omfexplode omfexplode

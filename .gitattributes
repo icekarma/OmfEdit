@@ -1,14 +1,15 @@
-*                      text=auto eol=crlf
-Makefile               text=auto eol=lf
-libomf.pc.in           text=auto eol=lf
-debian/*               text=auto eol=lf
-debian/source/*        text=auto eol=lf
-man/*                  text=auto eol=lf
-shell/zsh-completion/* text=auto eof=lf
+*                       text=auto eol=crlf
+Makefile                text=auto eol=lf
+libomf.pc.in            text=auto eol=lf
+debian/*                text=auto eol=lf
+debian/source/*         text=auto eol=lf
+man/*                   text=auto eol=lf
+shell/bash-completion/* text=auto eol=lf
+shell/zsh-completion/*  text=auto eol=lf
 
-*.vcxproj.user         export-ignore
-.git                   export-ignore
-.vs                    export-ignore
-bin                    export-ignore
-lib                    export-ignore
-obj                    export-ignore
+*.vcxproj.user          export-ignore
+.git                    export-ignore
+.vs                     export-ignore
+bin                     export-ignore
+lib                     export-ignore
+obj                     export-ignore
