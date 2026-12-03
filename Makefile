@@ -100,10 +100,10 @@ VERSION     = 1.1.2
 LIB_STATIC  = $(BUILD_LIBDIR)/libomf.a
 LIB_SHARED  = $(BUILD_LIBDIR)/libomf.so.$(VERSION)
 LIB_TARGETS = $(LIB_STATIC) $(LIB_SHARED)
-LIB_OBJS    = $(BUILD_OBJDIR)/OmfFile.o $(BUILD_OBJDIR)/OmfDemangle.o
+LIB_OBJS    = $(BUILD_OBJDIR)/OmfFile.o $(BUILD_OBJDIR)/OmfDemangle.o $(BUILD_OBJDIR)/OmfCodePage.o
 CLI_OBJ     = $(BUILD_OBJDIR)/OmfCli.o
 
-HEADERS     = $(INC_DIR)/omf/Omf.h $(INC_DIR)/omf/OmfDemangle.h
+HEADERS     = $(INC_DIR)/omf/Omf.h $(INC_DIR)/omf/OmfCodePage.h $(INC_DIR)/omf/OmfDemangle.h
 
 MAN1_PAGES  = man/omfcatalog.1 man/omfdump.1 man/omfexplode.1 man/omfrename.1
 

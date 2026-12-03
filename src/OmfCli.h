@@ -1,5 +1,7 @@
 #pragma once
 
+#include <omf/OmfCodePage.h>
+
 #include <cstddef>
 #include <cstdint>
 
@@ -78,36 +80,11 @@ namespace OmfCli {
     void WriteErr( std::string_view const utf8Text );
 
     //=========================================================================
-    // Code page conversion (CP437 default, CP850/852/858/866/1252, OS fallback)
+    // Code page conversion (delegates to Omf::CodePage in <omf/OmfCodePage.h>)
     //=========================================================================
 
-    enum class CodePageArgResult:
-        std::uint8_t
-    {
-        NotMatched,
-        Parsed,
-        InvalidValue
-    };
-
-    struct CodePage {
-
-        enum class Kind:
-            std::uint8_t
-        {
-            Cp437,
-            Cp850,
-            Cp852,
-            Cp858,
-            Cp866,
-            Cp1252,
-            Utf8,
-            OsCodePage
-        };
-
-        Kind          kind      { Kind::Cp437 };
-        std::uint32_t osNumeric { 437u        };
-
-    };
+    using CodePageArgResult = Omf::CodePageArgResult;
+    using CodePage          = Omf::CodePage;
 
     std::optional<CodePage> ParseCodePageValue( std::string_view const text );
     CodePageArgResult       ParseCodePageOption( std::string_view const arg, CodePage& outCodePage );

@@ -5,6 +5,8 @@
 #include <cstring>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <exception>
 #include <format>
 #include <fstream>
@@ -2973,7 +2975,8 @@ namespace Omf {
 
     // MsLibHeader (0xF0)
     OmfMsLibHeaderRecord::OmfMsLibHeaderRecord( ):
-        OmfRecord { RecordType::MsLibHeader }
+        OmfRecord     { RecordType::MsLibHeader          },
+        _paddingBytes ( 5u, std::byte { }                )
     {
         /*empty*/
     }
@@ -3074,15 +3077,33 @@ namespace Omf {
     // OmfModule implementation
     //=========================================================================
 
+    bool OmfModule::IsDirty( ) const noexcept {
+        if ( _isStructurallyDirty ) {
+            return true;
+        }
+        return std::ranges::any_of(
+            _records,
+            []( std::unique_ptr<OmfRecord> const& rec ) noexcept { return rec->IsDirty( ); }
+        );
+    }
+
     void OmfModule::AddRecord( std::unique_ptr<OmfRecord> record ) {
+        if ( !record ) {
+            throw OmfException( "OmfModule::AddRecord received null record" );
+        }
         _records.push_back( std::move( record ) );
+        _isStructurallyDirty = true;
     }
 
     void OmfModule::InsertRecord( std::size_t const index, std::unique_ptr<OmfRecord> record ) {
+        if ( !record ) {
+            throw OmfException( "OmfModule::InsertRecord received null record" );
+        }
         if ( index > _records.size( ) ) {
             throw OmfException( "OmfModule::InsertRecord index out of range" );
         }
         _records.insert( _records.begin( ) + static_cast<std::ptrdiff_t>( index ), std::move( record ) );
+        _isStructurallyDirty = true;
     }
 
     void OmfModule::RemoveRecord( std::size_t const index ) {
@@ -3090,6 +3111,64 @@ namespace Omf {
             throw OmfException( "OmfModule::RemoveRecord index out of range" );
         }
         _records.erase( _records.begin( ) + static_cast<std::ptrdiff_t>( index ) );
+        _isStructurallyDirty = true;
+    }
+
+    std::unique_ptr<OmfRecord> OmfModule::TakeRecord( std::size_t const index ) {
+        if ( index >= _records.size( ) ) {
+            throw OmfException( "OmfModule::TakeRecord index out of range" );
+        }
+        std::unique_ptr<OmfRecord> taken { std::move( _records[index] ) };
+        _records.erase( _records.begin( ) + static_cast<std::ptrdiff_t>( index ) );
+        _isStructurallyDirty = true;
+        return taken;
+    }
+
+    std::unique_ptr<OmfRecord> OmfModule::ReplaceRecord( std::size_t const index, std::unique_ptr<OmfRecord> record ) {
+        if ( !record ) {
+            throw OmfException( "OmfModule::ReplaceRecord received null record" );
+        }
+        if ( index >= _records.size( ) ) {
+            throw OmfException( "OmfModule::ReplaceRecord index out of range" );
+        }
+        std::unique_ptr<OmfRecord> previous { std::move( _records[index] ) };
+        _records[index]      = std::move( record );
+        _isStructurallyDirty = true;
+        return previous;
+    }
+
+    void OmfModule::MoveRecord( std::size_t const fromIndex, std::size_t const toIndex ) {
+        if ( ( fromIndex >= _records.size( ) ) || ( toIndex >= _records.size( ) ) ) {
+            throw OmfException( "OmfModule::MoveRecord index out of range" );
+        }
+        if ( fromIndex == toIndex ) {
+            return;
+        }
+        if ( fromIndex < toIndex ) {
+            std::rotate(
+                _records.begin( ) + static_cast<std::ptrdiff_t>( fromIndex      ),
+                _records.begin( ) + static_cast<std::ptrdiff_t>( fromIndex + 1u ),
+                _records.begin( ) + static_cast<std::ptrdiff_t>( toIndex   + 1u )
+            );
+        } else {
+            std::rotate(
+                _records.begin( ) + static_cast<std::ptrdiff_t>( toIndex        ),
+                _records.begin( ) + static_cast<std::ptrdiff_t>( fromIndex      ),
+                _records.begin( ) + static_cast<std::ptrdiff_t>( fromIndex + 1u )
+            );
+        }
+        _isStructurallyDirty = true;
+    }
+
+    OmfModule OmfModule::Clone( ) const {
+        OmfModule copy;
+        copy._records.reserve( _records.size( ) );
+        for ( auto const& rec : _records ) {
+            copy._records.push_back( rec->Clone( ) );
+        }
+        copy._trailingLibraryPadding = _trailingLibraryPadding;
+        copy._isStructurallyDirty    = _isStructurallyDirty;
+        return copy;
     }
 
     std::optional<std::string_view> OmfModule::GetModuleName( ) const noexcept {
@@ -3137,6 +3216,7 @@ namespace Omf {
 
     void OmfModule::SetTrailingLibraryPadding( std::vector<std::byte> const padding ) {
         _trailingLibraryPadding = std::move( padding );
+        _isStructurallyDirty    = true;
     }
 
     std::optional<std::string_view> OmfModule::ResolveName( NameIndex const index ) const noexcept {
@@ -3399,6 +3479,371 @@ namespace Omf {
         }
     }
 
+    namespace {
+
+        //=====================================================================
+        // MS-DOS .LIB 512-byte hashed dictionary helpers (TIS OMF v1.1 App. 2)
+        //=====================================================================
+
+        constexpr std::size_t  kMsLibDictBlockSize   { 512u };
+        constexpr std::size_t  kMsLibDictBucketCount {  37u };
+        constexpr std::uint8_t kMsLibDictFreeStart   {  19u }; // Byte offset 38 (word offset 19)
+        constexpr std::uint8_t kMsLibDictFullMarker  { 0xFFu };
+
+        struct MsLibHash {
+            std::uint16_t blockIndex  { };
+            std::uint16_t blockDelta  { };
+            std::uint16_t bucketIndex { };
+            std::uint16_t bucketDelta { };
+        };
+
+        MsLibHash ComputeMsLibHash( std::string_view const name, std::uint16_t const blockCount ) noexcept {
+            std::size_t const len { name.size( ) };
+            if ( ( len == 0u ) || ( blockCount == 0u ) ) {
+                return { };
+            }
+
+            constexpr std::uint16_t kBlankMask { 0x20u };
+            std::uint16_t blockX  { static_cast<std::uint16_t>( len | kBlankMask ) };
+            std::uint16_t bucketD { blockX };
+            std::uint16_t blockD  { };
+            std::uint16_t bucketX { };
+
+            std::size_t frontIdx  { };
+            std::size_t backIdx   { len };
+            std::size_t remaining { len };
+
+            while ( true ) {
+                std::uint16_t const cBack { static_cast<std::uint16_t>( static_cast<unsigned char>( name[--backIdx] ) | kBlankMask ) };
+                bucketX = static_cast<std::uint16_t>( std::rotr( bucketX, 2 ) ^ cBack );
+                blockD  = static_cast<std::uint16_t>( std::rotl( blockD,  2 ) ^ cBack );
+
+                if ( --remaining == 0u ) {
+                    break;
+                }
+
+                std::uint16_t const cFront { static_cast<std::uint16_t>( static_cast<unsigned char>( name[frontIdx++] ) | kBlankMask ) };
+                blockX  = static_cast<std::uint16_t>( std::rotl( blockX,  2 ) ^ cFront );
+                bucketD = static_cast<std::uint16_t>( std::rotr( bucketD, 2 ) ^ cFront );
+            }
+
+            return MsLibHash {
+                static_cast<std::uint16_t>( blockX % blockCount ),
+                std::max<std::uint16_t>( static_cast<std::uint16_t>( blockD % blockCount ), 1u ),
+                static_cast<std::uint16_t>( bucketX % kMsLibDictBucketCount ),
+                std::max<std::uint16_t>( static_cast<std::uint16_t>( bucketD % kMsLibDictBucketCount ), 1u )
+            };
+        }
+
+        constexpr char ToUpperAsciiChar( char const ch ) noexcept {
+            return ( ( ch >= 'a' ) && ( ch <= 'z' ) )
+                ? static_cast<char>( ch - ( 'a' - 'A' ) )
+                : ch;
+        }
+
+        std::string ToUpperAsciiString( std::string_view const sv ) {
+            std::string out;
+            out.reserve( sv.size( ) );
+            for ( char const ch : sv ) {
+                out.push_back( ToUpperAsciiChar( ch ) );
+            }
+            return out;
+        }
+
+        bool EqualsMsLibSymbol( std::string_view const lhs, std::string_view const rhs, bool const caseSensitive ) noexcept {
+            if ( lhs.size( ) != rhs.size( ) ) {
+                return false;
+            }
+            if ( caseSensitive ) {
+                return lhs == rhs;
+            }
+            for ( std::size_t i { }, limit { lhs.size( ) }; i < limit; ++i ) {
+                if ( ToUpperAsciiChar( lhs[i] ) != ToUpperAsciiChar( rhs[i] ) ) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool IsPrimeBlockCount( std::uint32_t const n ) noexcept {
+            if ( n <= 1u ) {
+                return n == 1u;
+            }
+            if ( ( n == 2u ) || ( n == 3u ) ) {
+                return true;
+            }
+            if ( ( ( n % 2u ) == 0u ) || ( ( n % 3u ) == 0u ) ) {
+                return false;
+            }
+            for ( std::uint32_t d { 5u }; ( d * d ) <= n; d += 6u ) {
+                if ( ( ( n % d ) == 0u ) || ( ( n % ( d + 2u ) ) == 0u ) ) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        std::uint16_t NextPrimeBlockCount( std::uint32_t candidate ) {
+            if ( candidate == 0u ) {
+                candidate = 1u;
+            }
+            while ( candidate <= 65535u ) {
+                if ( IsPrimeBlockCount( candidate ) ) {
+                    return static_cast<std::uint16_t>( candidate );
+                }
+                ++candidate;
+            }
+            throw OmfException( "MS .LIB hashed dictionary exceeds maximum 65535 block limit" );
+        }
+
+        void CollectModuleExportedSymbols(
+            OmfModule const&                   module,
+            std::uint16_t const                modulePageNumber,
+            bool const                         caseSensitive,
+            std::unordered_set<std::string>&   seenKeys,
+            std::vector<MsLibDictionaryEntry>& outEntries
+        ) {
+            auto addSymbol = [&]( std::string_view const rawName ) {
+                if ( rawName.empty( ) || ( rawName.size( ) > 255u ) ) {
+                    return;
+                }
+                std::string const key { caseSensitive ? std::string { rawName } : ToUpperAsciiString( rawName ) };
+                if ( seenKeys.insert( key ).second ) {
+                    outEntries.push_back( MsLibDictionaryEntry { key, modulePageNumber } );
+                }
+            };
+
+            for ( auto const& rec : module.GetRecords( ) ) {
+                if ( auto const* pubdef { rec->As<OmfPubdefRecord>( ) }; pubdef && !pubdef->IsLocal( ) ) {
+                    for ( auto const& sym : pubdef->GetSymbols( ) ) {
+                        addSymbol( sym.name );
+                    }
+                } else if ( auto const* comdef { rec->As<OmfComdefRecord>( ) }; comdef && !comdef->IsLocal( ) ) {
+                    for ( auto const& sym : comdef->GetSymbols( ) ) {
+                        addSymbol( sym.name );
+                    }
+                } else if ( auto const* comdat { rec->As<OmfComdatRecord>( ) }; comdat && !comdat->IsLocalSymbol( ) && !comdat->IsContinuation( ) ) {
+                    if ( auto const resolved { module.ResolveName( comdat->GetPublicNameIndex( ) ) }; resolved.has_value( ) ) {
+                        addSymbol( *resolved );
+                    }
+                } else if ( auto const* alias { rec->As<OmfAliasRecord>( ) }; alias ) {
+                    for ( auto const& entry : alias->GetAliases( ) ) {
+                        addSymbol( entry.aliasName );
+                    }
+                }
+            }
+        }
+
+        std::vector<std::byte> BuildMsLibHashedDictionary(
+            std::vector<MsLibDictionaryEntry> const& entries,
+            std::uint16_t&                           outBlockCount
+        ) {
+            std::size_t totalEntryBytes { };
+            for ( auto const& entry : entries ) {
+                std::size_t const rawSize { 1u + entry.symbol.size( ) + 2u };
+                totalEntryBytes += ( rawSize + 1u ) & ~std::size_t { 1u };
+            }
+
+            std::uint32_t const byBytes   { static_cast<std::uint32_t>( ( totalEntryBytes / 360u ) + 1u ) };
+            std::uint32_t const byBuckets { static_cast<std::uint32_t>( ( entries.size( ) /  26u ) + 1u ) };
+            std::uint16_t       numBlocks { NextPrimeBlockCount( std::max( byBytes, byBuckets ) )         };
+
+            while ( true ) {
+                std::vector<std::byte> dict( static_cast<std::size_t>( numBlocks ) * kMsLibDictBlockSize, std::byte { } );
+                for ( std::uint16_t b { }; b < numBlocks; ++b ) {
+                    dict[( static_cast<std::size_t>( b ) * kMsLibDictBlockSize ) + kMsLibDictBucketCount] =
+                        static_cast<std::byte>( kMsLibDictFreeStart );
+                }
+
+                bool allInserted { true };
+
+                for ( auto const& entry : entries ) {
+                    std::size_t const nameLen     { entry.symbol.size( )                          };
+                    std::size_t const rawSize     { 1u + nameLen + 2u                             };
+                    std::size_t const alignedSize { ( rawSize + 1u ) & ~std::size_t { 1u }        };
+                    MsLibHash const   h           { ComputeMsLibHash( entry.symbol, numBlocks )   };
+
+                    bool          inserted { false       };
+                    std::uint16_t blockIdx { h.blockIndex };
+
+                    for ( std::uint16_t bStep { }; bStep < numBlocks; ++bStep ) {
+                        std::byte* const block { dict.data( ) + ( static_cast<std::size_t>( blockIdx ) * kMsLibDictBlockSize ) };
+                        std::uint16_t    bucket { h.bucketIndex };
+
+                        for ( std::size_t kStep { }; kStep < kMsLibDictBucketCount; ++kStep ) {
+                            if ( static_cast<std::uint8_t>( block[bucket] ) == 0u ) {
+                                std::uint8_t const freeWord { static_cast<std::uint8_t>( block[kMsLibDictBucketCount] ) };
+                                if ( freeWord != kMsLibDictFullMarker ) {
+                                    std::size_t const freeByte { static_cast<std::size_t>( freeWord ) * 2u };
+                                    if ( ( freeByte >= 38u ) && ( ( freeByte + alignedSize ) <= kMsLibDictBlockSize ) ) {
+                                        block[freeByte] = static_cast<std::byte>( nameLen );
+                                        std::memcpy( block + freeByte + 1u, entry.symbol.data( ), nameLen );
+                                        block[freeByte + 1u + nameLen] = static_cast<std::byte>(   entry.modulePageNumber        & 0xFFu );
+                                        block[freeByte + 2u + nameLen] = static_cast<std::byte>( ( entry.modulePageNumber >> 8 ) & 0xFFu );
+                                        if ( alignedSize > rawSize ) {
+                                            block[freeByte + 3u + nameLen] = std::byte { };
+                                        }
+
+                                        block[bucket] = static_cast<std::byte>( freeByte / 2u );
+                                        std::size_t const newFreeByte { freeByte + alignedSize };
+                                        block[kMsLibDictBucketCount] = static_cast<std::byte>(
+                                            ( newFreeByte >= ( kMsLibDictBlockSize - 2u ) )
+                                                ? kMsLibDictFullMarker
+                                                : static_cast<std::uint8_t>( newFreeByte / 2u )
+                                        );
+                                        inserted = true;
+                                        break;
+                                    }
+                                }
+                                // No space left in this block: mark overflow and probe next block
+                                block[kMsLibDictBucketCount] = static_cast<std::byte>( kMsLibDictFullMarker );
+                                break;
+                            }
+                            bucket = static_cast<std::uint16_t>( ( bucket + h.bucketDelta ) % kMsLibDictBucketCount );
+                        }
+
+                        if ( inserted ) {
+                            break;
+                        }
+
+                        // Either all 37 buckets were full or byte space ran out -> ensure overflow marker is set
+                        block[kMsLibDictBucketCount] = static_cast<std::byte>( kMsLibDictFullMarker );
+                        blockIdx = static_cast<std::uint16_t>( ( blockIdx + h.blockDelta ) % numBlocks );
+                    }
+
+                    if ( !inserted ) {
+                        allInserted = false;
+                        break;
+                    }
+                }
+
+                if ( allInserted ) {
+                    outBlockCount = numBlocks;
+                    return dict;
+                }
+
+                numBlocks = NextPrimeBlockCount( static_cast<std::uint32_t>( numBlocks ) + 1u );
+            }
+        }
+
+        struct MsLibComputedLayout {
+            std::uint16_t                       pageSize              { 16u };
+            std::uint32_t                       dictionaryFileOffset  {     };
+            std::uint16_t                       dictionaryBlockCount  {     };
+            std::uint8_t                        flags                 {     };
+            std::vector<std::vector<std::byte>> moduleSerializedBytes;
+            std::vector<std::size_t>            modulePadSizes;
+            std::size_t                         msLibEndPayloadSize   {     };
+            std::vector<std::byte>              dictionaryBytes;
+        };
+
+        MsLibComputedLayout ComputeMsLibLayout(
+            OmfMsLibHeaderRecord const* const header,
+            std::vector<OmfModule> const&     modules,
+            ChecksumPolicy const              checksumPolicy
+        ) {
+            MsLibComputedLayout layout;
+            layout.flags = header ? header->GetFlags( ) : 0x01u;
+
+            std::uint16_t pageSize { header ? header->GetPageSize( ) : 16u };
+            if ( ( pageSize < 16u ) || ( ( pageSize & ( pageSize - 1u ) ) != 0u ) ) {
+                pageSize = 16u;
+            }
+
+            layout.moduleSerializedBytes.reserve( modules.size( ) );
+            OmfSaveOptions const modOpts { checksumPolicy, false };
+            for ( OmfModule const& module : modules ) {
+                layout.moduleSerializedBytes.push_back( module.SerializeToMemory( modOpts ) );
+            }
+
+            std::vector<std::uint16_t> modulePageNumbers( modules.size( ), 0u );
+            layout.modulePadSizes.assign( modules.size( ), 0u );
+
+            std::size_t endOffset { };
+            while ( true ) {
+                std::size_t offset   { pageSize };
+                bool        overflow { false    };
+
+                for ( std::size_t i { }, modLimit { modules.size( ) }; i < modLimit; ++i ) {
+                    std::size_t const pageNum { offset / pageSize };
+                    if ( pageNum > 0xFFFFu ) {
+                        overflow = true;
+                        break;
+                    }
+                    modulePageNumbers[i] = static_cast<std::uint16_t>( pageNum );
+                    offset += layout.moduleSerializedBytes[i].size( );
+
+                    std::size_t const rem     { offset % pageSize                    };
+                    std::size_t const padSize { ( rem == 0u ) ? 0u : ( pageSize - rem ) };
+                    layout.modulePadSizes[i] = padSize;
+                    offset += padSize;
+                }
+
+                if ( !overflow ) {
+                    endOffset = offset;
+                    break;
+                }
+
+                if ( pageSize >= 32768u ) {
+                    throw OmfException( "MS .LIB archive exceeds maximum 16-bit page index capacity" );
+                }
+                pageSize = static_cast<std::uint16_t>( pageSize * 2u );
+            }
+
+            // MsLibEnd (0xF1) is at least 4 bytes and pads up to the next 512-byte boundary
+            std::size_t const dictOffset { ( ( endOffset + 4u + ( kMsLibDictBlockSize - 1u ) ) / kMsLibDictBlockSize ) * kMsLibDictBlockSize };
+            if ( dictOffset > static_cast<std::size_t>( std::numeric_limits<std::uint32_t>::max( ) ) ) {
+                throw OmfException( "MS .LIB dictionary offset exceeds 32-bit limit" );
+            }
+
+            layout.pageSize             = pageSize;
+            layout.dictionaryFileOffset = static_cast<std::uint32_t>( dictOffset );
+            layout.msLibEndPayloadSize  = dictOffset - endOffset - 4u;
+
+            bool const                        caseSensitive { ( layout.flags & 0x01u ) != 0u };
+            std::unordered_set<std::string>   seenKeys;
+            std::vector<MsLibDictionaryEntry> dictEntries;
+            for ( std::size_t i { }, modLimit { modules.size( ) }; i < modLimit; ++i ) {
+                CollectModuleExportedSymbols( modules[i], modulePageNumbers[i], caseSensitive, seenKeys, dictEntries );
+            }
+
+            layout.dictionaryBytes = BuildMsLibHashedDictionary( dictEntries, layout.dictionaryBlockCount );
+            return layout;
+        }
+
+    } // anonymous namespace
+
+    OmfFile OmfFile::CreateEmptyObj( std::string const moduleName ) {
+        OmfFile   file;
+        OmfModule module;
+        module.AddRecord( std::make_unique<OmfHeaderRecord>( moduleName, false ) );
+        module.AddRecord( std::make_unique<OmfModendRecord>( false ) );
+        file.AddModule( std::move( module ) );
+        return file;
+    }
+
+    OmfFile OmfFile::CreateEmptyLib( std::uint16_t const pageSize, bool const caseSensitive ) {
+        OmfFile file;
+        auto    header { std::make_unique<OmfMsLibHeaderRecord>( ) };
+        header->SetPageSize( pageSize );
+        header->SetFlags( caseSensitive ? 0x01u : 0x00u );
+        file._leadingRecords.push_back( std::move( header ) );
+        file._trailingRecords.push_back( std::make_unique<OmfMsLibEndRecord>( ) );
+        file._isStructurallyDirty = true;
+        file.RebuildLibraryLayout( ChecksumPolicy::PreserveOriginal );
+        return file;
+    }
+
+    std::unique_ptr<OmfRecord> OmfFile::ParseRecord(
+        RecordType const                 type,
+        std::span<std::byte const> const rawPayload,
+        std::uint8_t const               originalChecksum,
+        bool const                       hadValidChecksum,
+        std::size_t const                fileOffset
+    ) {
+        return _ParseSingleRecord( type, rawPayload, originalChecksum, hadValidChecksum, fileOffset );
+    }
+
     OmfFile OmfFile::LoadFromFile( std::filesystem::path const& filePath, OmfLoadOptions const& options ) {
         std::ifstream file( filePath, std::ios::binary | std::ios::ate );
         if ( !file ) {
@@ -3463,7 +3908,8 @@ namespace Omf {
             }
             std::uint8_t const expectedChecksum { static_cast<std::uint8_t>( ( ~sum ) + 1u ) };
 
-            bool const isMsLibRecord { ( type == RecordType::MsLibHeader ) || ( type == RecordType::MsLibEnd ) };
+            bool const isMsLibRecord    { ( type == RecordType::MsLibHeader ) || ( type == RecordType::MsLibEnd ) };
+            bool const isIntelLibRecord { ( type == RecordType::Libhed ) || ( type == RecordType::Libnam ) || ( type == RecordType::Libloc ) || ( type == RecordType::Libdic ) };
             bool const hadValidChecksum { isMsLibRecord || ( actualChecksum == 0u ) || ( actualChecksum == expectedChecksum ) };
 
             if ( !hadValidChecksum ) {
@@ -3482,7 +3928,7 @@ namespace Omf {
             if ( ( type == RecordType::Theadr ) || ( type == RecordType::Lheadr ) || ( type == RecordType::Rheadr ) ) {
                 result._modules.emplace_back( );
                 inModule = true;
-            } else if ( !inModule && !isMsLibRecord && ( type != RecordType::Libhed ) && ( type != RecordType::Libnam ) && ( type != RecordType::Libloc ) && ( type != RecordType::Libdic ) ) {
+            } else if ( !inModule && !isMsLibRecord && !isIntelLibRecord ) {
                 result._modules.emplace_back( );
                 inModule = true;
             }
@@ -3491,14 +3937,14 @@ namespace Omf {
             ++recordIndex;
 
             if ( inModule ) {
-                result._modules.back( ).AddRecord( parsedRecord->Clone( ) );
+                result._modules.back( ).AddRecord( std::move( parsedRecord ) );
                 if ( ( type == RecordType::Modend ) || ( type == RecordType::Modend32 ) ) {
                     inModule = false;
 
                     // In an MS-DOS .LIB file, each module is padded to a multiple of libPageSize
                     if ( ( libPageSize > 0 ) && ( ( offset % libPageSize ) != 0 ) ) {
                         std::size_t const nextBoundary { ( ( offset + libPageSize - 1u ) / libPageSize ) * libPageSize };
-                        std::size_t const padEnd { std::min( nextBoundary, buffer.size( ) ) };
+                        std::size_t const padEnd       { std::min( nextBoundary, buffer.size( ) )                      };
                         result._modules.back( ).SetTrailingLibraryPadding(
                             std::vector<std::byte>(
                                 buffer.begin( ) + static_cast<std::ptrdiff_t>( offset ),
@@ -3508,9 +3954,15 @@ namespace Omf {
                         offset = padEnd;
                     }
                 }
+            } else if ( ( type == RecordType::MsLibEnd ) ||
+                        ( type == RecordType::Libnam   ) ||
+                        ( type == RecordType::Libloc   ) ||
+                        ( type == RecordType::Libdic   ) ||
+                        !result._modules.empty( ) ) {
+                result._trailingRecords.push_back( std::move( parsedRecord ) );
+            } else {
+                result._leadingRecords.push_back( std::move( parsedRecord ) );
             }
-
-            result._records.push_back( std::move( parsedRecord ) );
 
             if ( ( type == RecordType::MsLibEnd ) && ( offset < buffer.size( ) ) ) {
                 result._trailingLibraryDictionary.assign( buffer.begin( ) + static_cast<std::ptrdiff_t>( offset ), buffer.end( ) );
@@ -3518,57 +3970,236 @@ namespace Omf {
             }
         }
 
+        // Freshly loaded file is untouched until the caller mutates it
+        for ( OmfModule& module : result._modules ) {
+            module._ClearStructuralDirty( );
+        }
+        result._isStructurallyDirty = false;
+
         return result;
     }
 
+    bool OmfFile::IsDirty( ) const noexcept {
+        if ( _isStructurallyDirty ) {
+            return true;
+        }
+        if ( std::ranges::any_of( _leadingRecords,  []( auto const& rec ) noexcept { return rec->IsDirty( ); } ) ) {
+            return true;
+        }
+        if ( std::ranges::any_of( _trailingRecords, []( auto const& rec ) noexcept { return rec->IsDirty( ); } ) ) {
+            return true;
+        }
+        return std::ranges::any_of( _modules, []( OmfModule const& mod ) noexcept { return mod.IsDirty( ); } );
+    }
+
+    bool OmfFile::IsMsLibrary( ) const noexcept {
+        return GetMsLibHeader( ) != nullptr;
+    }
+
+    bool OmfFile::IsIntelLibrary( ) const noexcept {
+        auto const isIntelRec = []( std::unique_ptr<OmfRecord> const& rec ) noexcept {
+            RecordType const t { rec->GetRecordType( ) };
+            return ( t == RecordType::Libhed ) ||
+                   ( t == RecordType::Libnam ) ||
+                   ( t == RecordType::Libloc ) ||
+                   ( t == RecordType::Libdic );
+        };
+        return std::ranges::any_of( _leadingRecords, isIntelRec ) ||
+               std::ranges::any_of( _trailingRecords, isIntelRec );
+    }
+
+    bool OmfFile::IsLibrary( ) const noexcept {
+        return IsMsLibrary( ) || IsIntelLibrary( );
+    }
+
+    OmfMsLibHeaderRecord const* OmfFile::GetMsLibHeader( ) const noexcept {
+        for ( auto const& rec : _leadingRecords ) {
+            if ( auto const* hdr { rec->As<OmfMsLibHeaderRecord>( ) }; hdr ) {
+                return hdr;
+            }
+        }
+        return nullptr;
+    }
+
+    OmfMsLibHeaderRecord* OmfFile::GetMsLibHeader( ) noexcept {
+        for ( auto& rec : _leadingRecords ) {
+            if ( auto* hdr { rec->As<OmfMsLibHeaderRecord>( ) }; hdr ) {
+                return hdr;
+            }
+        }
+        return nullptr;
+    }
+
+    OmfMsLibEndRecord const* OmfFile::GetMsLibEnd( ) const noexcept {
+        for ( auto const& rec : _trailingRecords ) {
+            if ( auto const* endRec { rec->As<OmfMsLibEndRecord>( ) }; endRec ) {
+                return endRec;
+            }
+        }
+        return nullptr;
+    }
+
+    OmfMsLibEndRecord* OmfFile::GetMsLibEnd( ) noexcept {
+        for ( auto& rec : _trailingRecords ) {
+            if ( auto* endRec { rec->As<OmfMsLibEndRecord>( ) }; endRec ) {
+                return endRec;
+            }
+        }
+        return nullptr;
+    }
+
+    std::vector<OmfRecord const*> OmfFile::GetRecords( ) const {
+        std::size_t totalCount { _leadingRecords.size( ) + _trailingRecords.size( ) };
+        for ( OmfModule const& module : _modules ) {
+            totalCount += module.GetRecords( ).size( );
+        }
+
+        std::vector<OmfRecord const*> flat;
+        flat.reserve( totalCount );
+        for ( auto const& rec : _leadingRecords ) {
+            flat.push_back( rec.get( ) );
+        }
+        for ( OmfModule const& module : _modules ) {
+            for ( auto const& rec : module.GetRecords( ) ) {
+                flat.push_back( rec.get( ) );
+            }
+        }
+        for ( auto const& rec : _trailingRecords ) {
+            flat.push_back( rec.get( ) );
+        }
+        return flat;
+    }
+
+    void OmfFile::AddModule( OmfModule module ) {
+        _modules.push_back( std::move( module ) );
+        _isStructurallyDirty = true;
+    }
+
+    void OmfFile::InsertModule( std::size_t const index, OmfModule module ) {
+        if ( index > _modules.size( ) ) {
+            throw OmfException( "OmfFile::InsertModule index out of range" );
+        }
+        _modules.insert( _modules.begin( ) + static_cast<std::ptrdiff_t>( index ), std::move( module ) );
+        _isStructurallyDirty = true;
+    }
+
+    OmfModule OmfFile::RemoveModule( std::size_t const index ) {
+        if ( index >= _modules.size( ) ) {
+            throw OmfException( "OmfFile::RemoveModule index out of range" );
+        }
+        OmfModule removed { std::move( _modules[index] ) };
+        _modules.erase( _modules.begin( ) + static_cast<std::ptrdiff_t>( index ) );
+        _isStructurallyDirty = true;
+        return removed;
+    }
+
+    void OmfFile::MoveModule( std::size_t const fromIndex, std::size_t const toIndex ) {
+        if ( ( fromIndex >= _modules.size( ) ) || ( toIndex >= _modules.size( ) ) ) {
+            throw OmfException( "OmfFile::MoveModule index out of range" );
+        }
+        if ( fromIndex == toIndex ) {
+            return;
+        }
+        if ( fromIndex < toIndex ) {
+            std::rotate(
+                _modules.begin( ) + static_cast<std::ptrdiff_t>( fromIndex      ),
+                _modules.begin( ) + static_cast<std::ptrdiff_t>( fromIndex + 1u ),
+                _modules.begin( ) + static_cast<std::ptrdiff_t>( toIndex   + 1u )
+            );
+        } else {
+            std::rotate(
+                _modules.begin( ) + static_cast<std::ptrdiff_t>( toIndex        ),
+                _modules.begin( ) + static_cast<std::ptrdiff_t>( fromIndex      ),
+                _modules.begin( ) + static_cast<std::ptrdiff_t>( fromIndex + 1u )
+            );
+        }
+        _isStructurallyDirty = true;
+    }
+
+    void OmfFile::RebuildLibraryLayout( ChecksumPolicy const checksumPolicy ) {
+        OmfMsLibHeaderRecord* const header { GetMsLibHeader( ) };
+        if ( header == nullptr ) {
+            return;
+        }
+
+        MsLibComputedLayout layout { ComputeMsLibLayout( header, _modules, checksumPolicy ) };
+
+        header->SetPageSize( layout.pageSize );
+        header->SetDictionaryFileOffset( layout.dictionaryFileOffset );
+        header->SetDictionaryBlockCount( layout.dictionaryBlockCount );
+        header->SetFlags( layout.flags );
+
+        for ( std::size_t i { }, modLimit { _modules.size( ) }; i < modLimit; ++i ) {
+            _modules[i].SetTrailingLibraryPadding( std::vector<std::byte>( layout.modulePadSizes[i], std::byte { } ) );
+        }
+
+        OmfMsLibEndRecord* endRec { GetMsLibEnd( ) };
+        if ( endRec == nullptr ) {
+            auto createdEnd { std::make_unique<OmfMsLibEndRecord>( ) };
+            endRec = createdEnd.get( );
+            _trailingRecords.push_back( std::move( createdEnd ) );
+        }
+        endRec->SetPaddingBytes( std::vector<std::byte>( layout.msLibEndPayloadSize, std::byte { } ) );
+
+        _trailingLibraryDictionary = std::move( layout.dictionaryBytes );
+        _isStructurallyDirty       = true;
+    }
+
     std::vector<std::byte> OmfFile::SerializeToMemory( OmfSaveOptions const& options ) const {
+        if ( OmfMsLibHeaderRecord const* const header { GetMsLibHeader( ) };
+             ( header != nullptr ) &&
+             options.rebuildMsLibOnSave &&
+             ( IsDirty( ) || ( options.checksumPolicy == ChecksumPolicy::RepairAll ) ) )
+        {
+            MsLibComputedLayout const layout { ComputeMsLibLayout( header, _modules, options.checksumPolicy ) };
+
+            OmfMsLibHeaderRecord rebuiltHeader;
+            rebuiltHeader.SetPageSize( layout.pageSize );
+            rebuiltHeader.SetDictionaryFileOffset( layout.dictionaryFileOffset );
+            rebuiltHeader.SetDictionaryBlockCount( layout.dictionaryBlockCount );
+            rebuiltHeader.SetFlags( layout.flags );
+
+            OmfMsLibEndRecord rebuiltEnd( std::vector<std::byte>( layout.msLibEndPayloadSize, std::byte { } ) );
+
+            std::vector<std::byte> output;
+            output.reserve( layout.dictionaryFileOffset + layout.dictionaryBytes.size( ) );
+
+            std::vector<std::byte> const headerBytes { rebuiltHeader.SerializeRecord( options.checksumPolicy ) };
+            output.insert( output.end( ), headerBytes.begin( ), headerBytes.end( ) );
+
+            for ( std::size_t i { }, modLimit { layout.moduleSerializedBytes.size( ) }; i < modLimit; ++i ) {
+                auto const& modBytes { layout.moduleSerializedBytes[i] };
+                output.insert( output.end( ), modBytes.begin( ), modBytes.end( ) );
+                output.insert( output.end( ), layout.modulePadSizes[i], std::byte { } );
+            }
+
+            std::vector<std::byte> const endBytes { rebuiltEnd.SerializeRecord( options.checksumPolicy ) };
+            output.insert( output.end( ), endBytes.begin( ), endBytes.end( ) );
+            output.insert( output.end( ), layout.dictionaryBytes.begin( ), layout.dictionaryBytes.end( ) );
+            return output;
+        }
+
         std::vector<std::byte> output;
 
-        // If the file consists purely of object modules (standard .obj file), serialize
-        // from _modules unless the caller mutated records directly via _records.
-        bool anyFlatRecordMutated { false };
-        for ( auto const& rec : _records ) {
-            if ( rec->IsDirty( ) ) {
-                anyFlatRecordMutated = true;
-                break;
+        for ( auto const& rec : _leadingRecords ) {
+            std::vector<std::byte> const bytes { rec->SerializeRecord( options.checksumPolicy ) };
+            output.insert( output.end( ), bytes.begin( ), bytes.end( ) );
+        }
+
+        for ( OmfModule const& module : _modules ) {
+            for ( auto const& rec : module.GetRecords( ) ) {
+                std::vector<std::byte> const bytes { rec->SerializeRecord( options.checksumPolicy ) };
+                output.insert( output.end( ), bytes.begin( ), bytes.end( ) );
+            }
+            auto const padding { module.GetTrailingLibraryPadding( ) };
+            if ( !padding.empty( ) ) {
+                output.insert( output.end( ), padding.begin( ), padding.end( ) );
             }
         }
 
-        bool const hasLibraryWrapperRecords {
-            std::ranges::any_of(
-                _records,
-                []( std::unique_ptr<OmfRecord> const& rec ) {
-                    RecordType const t { rec->GetRecordType( ) };
-                    return ( t == RecordType::MsLibHeader ) ||
-                           ( t == RecordType::MsLibEnd    ) ||
-                           ( t == RecordType::Libhed      ) ||
-                           ( t == RecordType::Libnam      ) ||
-                           ( t == RecordType::Libloc      ) ||
-                           ( t == RecordType::Libdic      );
-                }
-            )
-        };
-
-        if ( !_modules.empty( ) && !hasLibraryWrapperRecords && !anyFlatRecordMutated ) {
-            for ( OmfModule const& module : _modules ) {
-                for ( auto const& rec : module.GetRecords( ) ) {
-                    std::vector<std::byte> const bytes { rec->SerializeRecord( options.checksumPolicy ) };
-                    output.insert( output.end( ), bytes.begin( ), bytes.end( ) );
-                }
-            }
-        } else {
-            std::size_t moduleIdx { };
-            for ( auto const& rec : _records ) {
-                std::vector<std::byte> const bytes { rec->SerializeRecord( options.checksumPolicy ) };
-                output.insert( output.end( ), bytes.begin( ), bytes.end( ) );
-
-                RecordType const t { rec->GetRecordType( ) };
-                if ( ( ( t == RecordType::Modend ) || ( t == RecordType::Modend32 ) ) && ( moduleIdx < _modules.size( ) ) ) {
-                    auto const padding { _modules[moduleIdx].GetTrailingLibraryPadding( ) };
-                    output.insert( output.end( ), padding.begin( ), padding.end( ) );
-                    ++moduleIdx;
-                }
-            }
+        for ( auto const& rec : _trailingRecords ) {
+            std::vector<std::byte> const bytes { rec->SerializeRecord( options.checksumPolicy ) };
+            output.insert( output.end( ), bytes.begin( ), bytes.end( ) );
         }
 
         if ( !_trailingLibraryDictionary.empty( ) ) {
@@ -3599,26 +4230,113 @@ namespace Omf {
 
     void OmfFile::SetTrailingLibraryDictionary( std::vector<std::byte> const dictionaryBytes ) {
         _trailingLibraryDictionary = std::move( dictionaryBytes );
+        _isStructurallyDirty       = true;
     }
 
     std::size_t OmfFile::RenameSymbol( std::string_view const oldName, std::string_view const newName ) {
-        std::size_t moduleTotal { };
+        std::size_t total { };
         for ( OmfModule& module : _modules ) {
-            moduleTotal += module.RenameSymbol( oldName, newName );
+            total += module.RenameSymbol( oldName, newName );
+        }
+        for ( auto& rec : _leadingRecords ) {
+            if ( auto* libdic { rec->As<OmfLibdicRecord>( ) }; libdic ) {
+                total += libdic->RenameSymbol( oldName, newName );
+            }
+        }
+        for ( auto& rec : _trailingRecords ) {
+            if ( auto* libdic { rec->As<OmfLibdicRecord>( ) }; libdic ) {
+                total += libdic->RenameSymbol( oldName, newName );
+            }
+        }
+        return total;
+    }
+
+    std::vector<MsLibDictionaryEntry> OmfFile::ParseMsLibDictionary( std::span<std::byte const> const dictionaryBytes ) {
+        std::vector<MsLibDictionaryEntry> entries;
+        std::size_t const                 blockCount { dictionaryBytes.size( ) / kMsLibDictBlockSize };
+        for ( std::size_t b { }; b < blockCount; ++b ) {
+            std::span<std::byte const> const block { dictionaryBytes.subspan( b * kMsLibDictBlockSize, kMsLibDictBlockSize ) };
+            for ( std::size_t k { }; k < kMsLibDictBucketCount; ++k ) {
+                std::uint8_t const wordOffset { static_cast<std::uint8_t>( block[k] ) };
+                if ( wordOffset == 0u ) {
+                    continue;
+                }
+                std::size_t const byteOffset { static_cast<std::size_t>( wordOffset ) * 2u };
+                if ( ( byteOffset < 38u ) || ( byteOffset >= kMsLibDictBlockSize ) ) {
+                    continue;
+                }
+                std::size_t const symLen { static_cast<std::uint8_t>( block[byteOffset] ) };
+                if ( ( symLen == 0u ) || ( ( byteOffset + 1u + symLen + 2u ) > kMsLibDictBlockSize ) ) {
+                    continue;
+                }
+                std::string symbol( reinterpret_cast<char const*>( block.data( ) + byteOffset + 1u ), symLen );
+                std::uint16_t const pageNumber {
+                    static_cast<std::uint16_t>(
+                        static_cast<std::uint8_t>( block[byteOffset + 1u + symLen] ) |
+                        ( static_cast<std::uint8_t>( block[byteOffset + 2u + symLen] ) << 8u )
+                    )
+                };
+                entries.push_back( MsLibDictionaryEntry { std::move( symbol ), pageNumber } );
+            }
+        }
+        return entries;
+    }
+
+    std::optional<std::uint16_t> OmfFile::LookupMsLibDictionary(
+        std::span<std::byte const> const dictionaryBytes,
+        std::string_view const           symbol,
+        bool const                       caseSensitive
+    ) {
+        if ( symbol.empty( ) || ( symbol.size( ) > 255u ) ||
+             ( dictionaryBytes.size( ) < kMsLibDictBlockSize ) ||
+             ( ( dictionaryBytes.size( ) % kMsLibDictBlockSize ) != 0u ) )
+        {
+            return std::nullopt;
         }
 
-        // Keep the flat _records list synchronized as well
-        OmfModule flatWrapper;
-        for ( auto& rec : _records ) {
-            flatWrapper.AddRecord( std::move( rec ) );
-        }
-        std::size_t const flatTotal { flatWrapper.RenameSymbol( oldName, newName ) };
-        _records.clear( );
-        for ( auto const& rec : flatWrapper.GetRecords( ) ) {
-            _records.push_back( rec->Clone( ) );
+        std::size_t const blockCountSize { dictionaryBytes.size( ) / kMsLibDictBlockSize };
+        if ( blockCountSize > 65535u ) {
+            return std::nullopt;
         }
 
-        return std::max( moduleTotal, flatTotal );
+        std::uint16_t const blockCount { static_cast<std::uint16_t>( blockCountSize ) };
+        MsLibHash const     h          { ComputeMsLibHash( symbol, blockCount )       };
+        std::uint16_t       blockIdx   { h.blockIndex                                 };
+
+        for ( std::uint16_t bStep { }; bStep < blockCount; ++bStep ) {
+            std::span<std::byte const> const block  { dictionaryBytes.subspan( static_cast<std::size_t>( blockIdx ) * kMsLibDictBlockSize, kMsLibDictBlockSize ) };
+            std::uint16_t                    bucket { h.bucketIndex };
+
+            for ( std::size_t kStep { }; kStep < kMsLibDictBucketCount; ++kStep ) {
+                std::uint8_t const wordOffset { static_cast<std::uint8_t>( block[bucket] ) };
+                if ( wordOffset == 0u ) {
+                    if ( static_cast<std::uint8_t>( block[kMsLibDictBucketCount] ) != kMsLibDictFullMarker ) {
+                        return std::nullopt;
+                    }
+                    break;
+                }
+
+                std::size_t const byteOffset { static_cast<std::size_t>( wordOffset ) * 2u };
+                if ( ( byteOffset >= 38u ) && ( byteOffset < kMsLibDictBlockSize ) ) {
+                    std::size_t const symLen { static_cast<std::uint8_t>( block[byteOffset] ) };
+                    if ( ( symLen > 0u ) && ( ( byteOffset + 1u + symLen + 2u ) <= kMsLibDictBlockSize ) ) {
+                        std::string_view const entryName( reinterpret_cast<char const*>( block.data( ) + byteOffset + 1u ), symLen );
+                        if ( EqualsMsLibSymbol( entryName, symbol, caseSensitive ) ) {
+                            return static_cast<std::uint16_t>(
+                                static_cast<std::uint8_t>( block[byteOffset + 1u + symLen] ) |
+                                ( static_cast<std::uint8_t>( block[byteOffset + 2u + symLen] ) << 8u )
+                            );
+                        }
+                    }
+                }
+
+                bucket = static_cast<std::uint16_t>( ( bucket + h.bucketDelta ) % kMsLibDictBucketCount );
+            }
+
+            blockIdx = static_cast<std::uint16_t>( ( blockIdx + h.blockDelta ) % blockCount );
+        }
+
+        return std::nullopt;
     }
 
 } // namespace Omf

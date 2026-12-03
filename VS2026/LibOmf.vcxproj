@@ -158,10 +158,12 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="..\include\omf\OmfCodePage.h" />
     <ClInclude Include="..\include\omf\OmfDemangle.h" />
     <ClInclude Include="..\include\omf\Omf.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="..\src\OmfCodePage.cpp" />
     <ClCompile Include="..\src\OmfDemangle.cpp" />
     <ClCompile Include="..\src\OmfFile.cpp" />
   </ItemGroup>

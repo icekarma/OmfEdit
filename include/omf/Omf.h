@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "OmfCodePage.h"
 #include "OmfDemangle.h"
 
 namespace Omf {
@@ -178,7 +179,13 @@ namespace Omf {
     };
 
     struct OmfSaveOptions {
-        ChecksumPolicy checksumPolicy { ChecksumPolicy::PreserveOriginal };
+        ChecksumPolicy checksumPolicy     { ChecksumPolicy::PreserveOriginal };
+        bool           rebuildMsLibOnSave { true                             };
+    };
+
+    struct MsLibDictionaryEntry {
+        std::string   symbol;
+        std::uint16_t modulePageNumber { };
     };
 
     //=========================================================================
@@ -1967,7 +1974,11 @@ namespace Omf {
     // Object module & file containers
     //=========================================================================
 
+    class OmfFile;
+
     class OmfModule {
+
+        friend class OmfFile;
 
     public:
 
@@ -1993,9 +2004,14 @@ namespace Omf {
                 | std::views::filter( []( T* const ptr ) { return ptr != nullptr; } );
         }
 
-        void AddRecord( std::unique_ptr<OmfRecord> record );
-        void InsertRecord( std::size_t const index, std::unique_ptr<OmfRecord> record );
-        void RemoveRecord( std::size_t const index );
+        bool                       IsDirty( ) const noexcept;
+        void                       AddRecord( std::unique_ptr<OmfRecord> record );
+        void                       InsertRecord( std::size_t const index, std::unique_ptr<OmfRecord> record );
+        void                       RemoveRecord( std::size_t const index );
+        std::unique_ptr<OmfRecord> TakeRecord( std::size_t const index );
+        std::unique_ptr<OmfRecord> ReplaceRecord( std::size_t const index, std::unique_ptr<OmfRecord> record );
+        void                       MoveRecord( std::size_t const fromIndex, std::size_t const toIndex );
+        OmfModule                  Clone( ) const;
 
         // Returns the raw module name from THEADR, LHEADR, or RHEADR (if present)
         std::optional<std::string_view> GetModuleName( ) const noexcept;
@@ -2020,8 +2036,11 @@ namespace Omf {
 
     private:
 
+        void _ClearStructuralDirty( ) noexcept { _isStructurallyDirty = false; }
+
         std::vector<std::unique_ptr<OmfRecord>> _records;
         std::vector<std::byte>                  _trailingLibraryPadding;
+        bool                                    _isStructurallyDirty { false };
 
     };
 
@@ -2035,18 +2054,51 @@ namespace Omf {
         static OmfFile LoadFromStream( std::istream& inputStream, OmfLoadOptions const& options = { } );
         static OmfFile LoadFromMemory( std::span<std::byte const> const buffer, OmfLoadOptions const& options = { } );
 
+        // Creates a minimal valid .obj file (single module with THEADR + MODEND) or MS-DOS .LIB archive.
+        static OmfFile CreateEmptyObj( std::string const moduleName = "UNTITLED" );
+        static OmfFile CreateEmptyLib( std::uint16_t const pageSize = 16u, bool const caseSensitive = true );
+
+        // Parses a single OMF record from its opcode and raw interior payload bytes.
+        static std::unique_ptr<OmfRecord> ParseRecord(
+            RecordType const                 type,
+            std::span<std::byte const> const rawPayload,
+            std::uint8_t const               originalChecksum = 0u,
+            bool const                       hadValidChecksum = true,
+            std::size_t const                fileOffset       = 0u
+        );
+
         void                   SaveToFile( std::filesystem::path const& filePath, OmfSaveOptions const& options = { } ) const;
         void                   SaveToStream( std::ostream& outputStream, OmfSaveOptions const& options = { } ) const;
         std::vector<std::byte> SerializeToMemory( OmfSaveOptions const& options = { } ) const;
 
-        // Flat access to all records in exact file order (including any library records)
-        std::span<std::unique_ptr<OmfRecord> const> GetRecords( ) const noexcept {
-            return _records;
-        }
+        bool IsDirty( ) const noexcept;
+        bool IsMsLibrary( ) const noexcept;
+        bool IsIntelLibrary( ) const noexcept;
+        bool IsLibrary( ) const noexcept;
+
+        OmfMsLibHeaderRecord const* GetMsLibHeader( ) const noexcept;
+        OmfMsLibHeaderRecord*       GetMsLibHeader( ) noexcept;
+        OmfMsLibEndRecord const*    GetMsLibEnd( ) const noexcept;
+        OmfMsLibEndRecord*          GetMsLibEnd( ) noexcept;
+
+        std::span<std::unique_ptr<OmfRecord> const> GetLeadingRecords( ) const noexcept  { return _leadingRecords;  }
+        std::span<std::unique_ptr<OmfRecord> const> GetTrailingRecords( ) const noexcept { return _trailingRecords; }
+
+        // Unified flat access to all records in exact file order (leading + modules + trailing).
+        std::vector<OmfRecord const*> GetRecords( ) const;
 
         // Grouped view of object modules (THEADR/LHEADR/RHEADR .. MODEND)
         std::vector<OmfModule> const& GetModules( ) const noexcept { return _modules; }
         std::vector<OmfModule>&       GetModules( ) noexcept       { return _modules; }
+
+        void      AddModule( OmfModule module );
+        void      InsertModule( std::size_t const index, OmfModule module );
+        OmfModule RemoveModule( std::size_t const index );
+        void      MoveModule( std::size_t const fromIndex, std::size_t const toIndex );
+
+        // Rebuilds MS-DOS .LIB inter-module page padding, MsLibEnd 512-byte boundary padding,
+        // 512-byte hashed dictionary, and MsLibHeader fields in memory. No-op for non-MS-LIB files.
+        void RebuildLibraryLayout( ChecksumPolicy const checksumPolicy = ChecksumPolicy::PreserveOriginal );
 
         // Optional trailing MS-DOS .LIB 512-byte hashed dictionary blocks (after 0xF1 MsLibEnd)
         std::span<std::byte const> GetTrailingLibraryDictionary( ) const noexcept {
@@ -2055,6 +2107,14 @@ namespace Omf {
 
         void        SetTrailingLibraryDictionary( std::vector<std::byte> const dictionaryBytes );
         std::size_t RenameSymbol( std::string_view const oldName, std::string_view const newName );
+
+        // Parses and queries MS-DOS .LIB 512-byte hashed dictionary blocks.
+        static std::vector<MsLibDictionaryEntry> ParseMsLibDictionary( std::span<std::byte const> const dictionaryBytes );
+        static std::optional<std::uint16_t>      LookupMsLibDictionary(
+            std::span<std::byte const> const dictionaryBytes,
+            std::string_view const           symbol,
+            bool const                       caseSensitive = true
+        );
 
     private:
 
@@ -2066,9 +2126,11 @@ namespace Omf {
             std::size_t const                fileOffset
         );
 
-        std::vector<std::unique_ptr<OmfRecord>> _records;
+        std::vector<std::unique_ptr<OmfRecord>> _leadingRecords;
         std::vector<OmfModule>                  _modules;
+        std::vector<std::unique_ptr<OmfRecord>> _trailingRecords;
         std::vector<std::byte>                  _trailingLibraryDictionary;
+        bool                                    _isStructurallyDirty { false };
 
     };
 
